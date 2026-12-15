@@ -1,21 +1,16 @@
 # ----------------------------------------------------------------------------
-# Personnage : Garde
+# Personnage : Garde du Baron (IA : patrouille, enquête, poursuite)
+# Dépend de map.sous_marin et module.personnage.
 # ----------------------------------------------------------------------------
-class G:
-    state = 'menu'
-    door_open = False
-    page = 0
-    msg_t = 0.0
-    t = 0.0
+from ursina import *
+import math
 
+from map.sous_marin import (Color, C, GOLD, AMBER, INK, CS, GUARD_SPAWNS, rnd,
+                            los, bfs_cells, bfs_next, cell_of, turn)
+from module.personnage import P, G
 
-P.x, P.z = START[0] * CS, START[1] * CS
-cam_pivot = Entity()
-camera.parent = cam_pivot
-camera.position = Vec3(0, 0, 0)
-camera.rotation = Vec3(0, 0, 0)
+guards = []     # liste partagée (importée par combat_furtif, blink, hud, ui)
 
-guards = []
 
 class Guard:
     def __init__(s, c, r):
@@ -46,11 +41,17 @@ class Guard:
         s.halo.setDepthTest(False)
         s.halo.setDepthWrite(False)
 
+    @staticmethod
+    def spawn_all():
+        guards.clear()
+        for (c, r) in GUARD_SPAWNS:
+            guards.append(Guard(c, r))
+
     # --- états ---
     def begin_chase(s):
         if not any(g.state == 'chase' for g in guards):
             P.alerts += 1
-            say('ALERTE !  Ils t\'ont vu.', 2.5)
+            G.say("ALERTE !  Ils t'ont vu.", 2.5)
         s.state = 'chase'; s.aware = 1.0
         for g in guards:
             if g is not s and g.state in ('patrol', 'investigate') and \
@@ -120,8 +121,7 @@ class Guard:
                 s.begin_chase()
             elif s.aware >= 0.45 and s.state == 'patrol':
                 s.state = 'investigate'; s.target = s.last; s.wait = 0
-            # corps découverts
-            if s.state == 'patrol':
+            if s.state == 'patrol':                      # corps découverts
                 for b in guards:
                     if b.state in ('down', 'dead') and not b.noticed:
                         bx_, bz_ = b.x - s.x, b.z - s.z
@@ -131,7 +131,7 @@ class Guard:
                             b.noticed = True
                             s.state = 'investigate'; s.target = (b.x, b.z)
                             s.aware = max(s.aware, 0.5); s.wait = 0
-                            say('Un garde a découvert un corps...', 2.5)
+                            G.say('Un garde a découvert un corps...', 2.5)
         elif s.lost > 6:
             s.state = 'investigate'; s.target = s.last; s.aware = 0.5; s.wait = 0
 
@@ -142,8 +142,7 @@ class Guard:
                 if s.atk <= 0:
                     P.hp -= 14
                     s.atk = 1.0
-                    global hurt_a
-                    hurt_a = 0.45
+                    G.hurt = 0.45
             elif dist > 0.9:
                 s.go(P.x, P.z, 5.2, dt)
         elif s.state == 'investigate':
@@ -170,15 +169,10 @@ class Guard:
                     s.go(tx, tz, 2.0, dt)
 
         s.root.x, s.root.z, s.root.rotation_y = s.x, s.z, s.yaw
-        # icône de détection
-        if s.aware > 0.05 or s.state == 'chase':
+        if s.aware > 0.05 or s.state == 'chase':         # icône de détection
             s.icon.enabled = True
             a = 1.0 if s.state == 'chase' else s.aware
             s.icon.color = Color(1, max(0.0, 1 - a), 0, 1)
             s.icon.scale = 0.25 + 0.3 * a
         else:
             s.icon.enabled = False
-
-
-for (c, r) in GUARD_SPAWNS:
-    guards.append(Guard(c, r))

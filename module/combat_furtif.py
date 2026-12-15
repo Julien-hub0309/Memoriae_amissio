@@ -1,7 +1,15 @@
 # ----------------------------------------------------------------------------
-# Combat furtif
+# Combat furtif : tuer (clic gauche) / étrangler (E)
 # ----------------------------------------------------------------------------
-class Steath :     
+import math
+
+from module.personnage import P, G
+from module.garde import guards
+
+
+class Steath:
+
+    @staticmethod
     def melee():
         if P.cd > 0:
             return
@@ -28,7 +36,7 @@ class Steath :
             if best.hp <= 0:
                 best.fell(True); P.kills += 1
 
-
+    @staticmethod
     def choke():
         best, bd = None, 1.9
         for g in guards:
@@ -42,8 +50,9 @@ class Steath :
         gy = math.radians(best.yaw)
         gx_, gz_ = best.x - P.x, best.z - P.z
         n = max(math.hypot(gx_, gz_), 0.01)
-        if (math.sin(gy) * gx_ + math.cos(gy) * gz_) / n > 0.15:     # il regarde le joueur
-            say('Trop visible : approche-toi par derrière.', 1.5)
+        # produit scalaire (regard du garde) . (joueur -> garde) : > 0 = le joueur est dans son dos
+        if (math.sin(gy) * gx_ + math.cos(gy) * gz_) / n < 0.1:
+            G.say('Trop visible : approche-toi par derrière.', 1.5)
             return
         best.fell(False); P.spared += 1
-        say('Garde endormi.', 1.2)
+        G.say('Garde endormi.', 1.2)
