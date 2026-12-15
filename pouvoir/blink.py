@@ -43,6 +43,8 @@ class Blink:
 
     @staticmethod
     def do_blink():
+        if P.hidden:
+            return
         tg = Blink.blink_target()
         if tg is None or P.mana < BLINK_COST:
             G.say("Pas assez d'essence." if P.mana < BLINK_COST else 'Cible invalide.', 1.2)
@@ -50,12 +52,13 @@ class Blink:
         P.mana -= BLINK_COST
         P.x, P.y, P.z = tg.x, tg.y, tg.z
         P.vy = 0
+        P.cam_y = P.y
         P.fov_kick = 22
         G.blink_flash = 0.35
 
     @staticmethod
     def start_aim():
-        P.aiming = True
+        P.aiming = not P.hidden
 
     @staticmethod
     def release_aim():

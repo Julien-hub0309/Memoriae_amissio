@@ -1,12 +1,12 @@
 # ----------------------------------------------------------------------------
-# Interface : menus (principal / pause / options), narration, fins, boucle de jeu
+# Interface : menus (principal / niveaux / pause / options), niveaux, fins, boucle
 # ----------------------------------------------------------------------------
 from ursina import *
-import os, sys
+import math, os, sys
 
-from map.sous_marin import Color, C, GOLD, GOLD_D, CREAM, Marin, MEM_TEXT
+from map.sous_marin import Color, C, GOLD, GOLD_D, CREAM, Marin, LEVELS, floor_h
 from module.personnage import P, G
-from module.garde import guards
+from module.garde import guards, Guard
 from pouvoir.blink import Blink
 from src.hud import HUD
 
@@ -17,30 +17,22 @@ class Opt:
 
 
 class UI:
-    main_m = pause_m = opt_m = None
+    main_m = pause_m = opt_m = lvl_m = None
     opt_b = []
+    pages = []
     _opt_from = ['menu']
 
-    INTRO = [
-        ("MEMORIAE AMISSIO",
-         "CHAPITRE III  -  LE DERNIER SAGE\n\n"
-         "Novus Orbis. Un monde sans règle, sans justice,\n"
-         "bâti sur l'océan de ceux qu'on a oubliés.\n"
-         "Le Baron du Nouveau Monde règne depuis sa salle du trône.\n\n"
-         "Trois souvenirs te séparent de sa porte.\n"
-         "Sois une ombre. Ou sois une tempête.",
-         "[ESPACE] continuer"),
-        ("COMMANDES",
-         "ZQSD / WASD : bouger      Souris : regarder\n"
-         "Maj : courir (bruyant)      Ctrl ou C : s'accroupir      Espace : sauter\n"
-         "Clic droit (maintenir puis relâcher) : CLIGNEMENT\n"
-         "V (maintenir) : VISION SOMBRE, voit les gardes à travers les murs\n"
-         "E : étrangler par derrière (non létal)      Clic gauche : tuer\n"
-         "F : affronter le Baron\n\n"
-         "Reste dans l'ombre et accroupi : les lampes te trahissent.\n"
-         "Les caisses te cachent. Les corps découverts donnent l'alerte.",
-         "[ESPACE] commencer"),
-    ]
+    COMMANDS = ("COMMANDES",
+                "ZQSD / WASD : bouger      Souris : regarder\n"
+                "Maj : courir (bruyant)      Ctrl ou C : s'accroupir      Espace : sauter\n"
+                "Clic droit (maintenir puis relâcher) : CLIGNEMENT\n"
+                "V (maintenir) : VISION SOMBRE, voit les gardes à travers les murs\n"
+                "E : étrangler par derrière (non létal)      Clic gauche : tuer\n"
+                "F : se cacher dans un casier ou une alcôve (et en sortir)\n\n"
+                "Reste dans l'ombre et accroupi : les lampes te trahissent.\n"
+                "Les caisses te cachent. Les gradins et balcons échappent à la vue.\n"
+                "Un garde ne voit que ce qu'il voit : aucun ne couvre l'angle mort d'un autre.",
+                "[ESPACE] commencer")
 
     # ------------------------------------------------------------------ menus
     @staticmethod
@@ -54,7 +46,7 @@ class UI:
             Text(sub, parent=m, position=(0, 0.26, -0.05), origin=(0, 0), scale=0.9, color=CREAM)
         btns = []
         for i, (label, fn) in enumerate(items):
-            b = Button(parent=m, text=label, scale=(0.52, 0.065), position=(0, 0.14 - i * 0.09, -0.05),
+            b = Button(parent=m, text=label, scale=(0.62, 0.065), position=(0, 0.14 - i * 0.09, -0.05),
                        color=C(30, 72, 76), highlight_color=C(205, 165, 78),
                        pressed_color=GOLD_D, text_color=CREAM)
             b.on_click = fn
@@ -63,28 +55,24 @@ class UI:
 
     @staticmethod
     def show_menu(m, state):
-        for x in (UI.main_m, UI.opt_m, UI.pause_m):
+        for x in (UI.main_m, UI.opt_m, UI.pause_m, UI.lvl_m):
             x.enabled = False
         m.enabled = True
         G.state = state
         mouse.locked = False
 
     @staticmethod
-    def start_game():
-        UI.main_m.enabled = False
-        G.state = 'intro'
-        G.page = 0
-        HUD.ov.show(*UI.INTRO[0])
+    def hide_menus():
+        for x in (UI.main_m, UI.opt_m, UI.pause_m, UI.lvl_m):
+            x.enabled = False
 
     @staticmethod
-    def next_intro():
-        G.page += 1
-        if G.page >= len(UI.INTRO):
-            HUD.ov.hide()
-            G.state = 'play'
-            mouse.locked = True
-        else:
-            HUD.ov.show(*UI.INTRO[G.page])
+    def show_levels():
+        UI.show_menu(UI.lvl_m, 'levels')
+
+    @staticmethod
+    def back_main():
+        UI.show_menu(UI.main_m, 'menu')
 
     @staticmethod
     def pause_game():
@@ -141,18 +129,26 @@ class UI:
 
     @staticmethod
     def restart():
+        """Relance tout le jeu (retour au menu principal)."""
         os.execv(sys.executable, [sys.executable] + sys.argv)
+
+    @staticmethod
+    def retry_level():
+        UI.load_level(G.level, retry=True)
 
     @staticmethod
     def build():
         """Crée les menus et affiche le menu principal (après HUD.build)."""
         UI.main_m, _ = UI.make_menu('MEMORIAE AMISSIO',
-                                    [('Jouer', UI.start_game), ('Options', UI.open_options),
-                                     ('Quitter', application.quit)],
-                                    'Chapitre III  -  Le dernier sage')
+                                    [('Jouer (niveau I)', UI.start_game), ('Choisir un niveau', UI.show_levels),
+                                     ('Options', UI.open_options), ('Quitter', application.quit)],
+                                    'Le dernier sage')
+        UI.lvl_m, _ = UI.make_menu('NIVEAUX',
+                                   [(lv['name'], (lambda i=i: UI.start_game(i))) for i, lv in enumerate(LEVELS)]
+                                   + [('Retour', UI.back_main)])
         UI.pause_m, _ = UI.make_menu('PAUSE',
                                      [('Reprendre', UI.resume), ('Options', UI.open_options),
-                                      ('Recommencer le chapitre', UI.restart),
+                                      ('Recommencer le niveau', UI.retry_level),
                                       ('Quitter', application.quit)])
         UI.opt_m, UI.opt_b = UI.make_menu("OPTIONS D'AFFICHAGE",
                                           [('', UI.toggle_full), ('', UI.cycle_fov),
@@ -160,6 +156,87 @@ class UI:
                                            ('Retour', UI.close_options)])
         UI.refresh_opts()
         UI.show_menu(UI.main_m, 'menu')
+
+    # ------------------------------------------------------------ niveaux
+    @staticmethod
+    def start_game(level=0):
+        UI.load_level(level)
+
+    @staticmethod
+    def load_level(i, retry=False):
+        """Détruit le niveau courant, construit le suivant, replace le joueur et les gardes."""
+        guards.clear()
+        P.vision = False
+        P.aiming = False
+        Blink.cancel_aim()
+        G.level = i
+        G.door_open = False
+        G.hurt = G.blink_flash = 0.0
+        G.msg_t = 0.0
+        Marin.load(i)
+        Guard.spawn_all()
+        P.reset_level(retry)
+        UI.hide_menus()
+        if retry:
+            HUD.ov.hide()
+            G.state = 'play'
+            mouse.locked = True
+            return
+        UI.pages = list(Marin.level['intro'])
+        if i == 0:
+            UI.pages.append(UI.COMMANDS)
+        G.page = 0
+        G.state = 'intro'
+        HUD.ov.show(*UI.pages[0])
+
+    @staticmethod
+    def next_intro():
+        G.page += 1
+        if G.page >= len(UI.pages):
+            HUD.ov.hide()
+            G.state = 'play'
+            mouse.locked = True
+        else:
+            HUD.ov.show(*UI.pages[G.page])
+
+    @staticmethod
+    def level_complete():
+        G.state = 'levelend'
+        mouse.locked = False
+        Blink.set_vision(False)
+        Blink.cancel_aim()
+        k0, s0, a0 = P.snap
+        HUD.ov.show("NIVEAU TERMINÉ",
+                    f"{Marin.level['name']}\n\n"
+                    f"Gardes tués : {P.kills - k0}    épargnés : {P.spared - s0}    "
+                    f"alertes : {P.alerts - a0}",
+                    "[ESPACE] niveau suivant")
+
+    @staticmethod
+    def next_level():
+        UI.load_level(G.level + 1)
+
+    # ------------------------------------------------------------ cachettes
+    @staticmethod
+    def toggle_hide():
+        if P.hidden:
+            P.hidden = False
+            P.x, P.z = P.hide_from
+            P.y = floor_h(P.x, P.z)
+            return
+        spot = Marin.nearest_hide(P.x, P.z)
+        if spot is None:
+            return
+        if any(g.state == 'chase' or g.sees for g in guards if g.state not in ('down', 'dead')):
+            G.say("Impossible : on te voit !", 1.6)
+            return
+        P.hidden = True
+        P.hide_from = (P.x, P.z)
+        P.x, P.z = spot
+        P.y = 0.0
+        P.vy = 0.0
+        P.aiming = False
+        Blink.cancel_aim()
 
     # ------------------------------------------------------------ fins / mort
     @staticmethod
@@ -209,7 +286,7 @@ class UI:
                     "Tu as oublié. Et peut-être, enfin, tu respires.")
         body += (f"\n\nRang : {UI.rank()}\n"
                  f"Gardes tués : {P.kills}    épargnés : {P.spared}    alertes : {P.alerts}")
-        HUD.ov.show(title, body, "[R] rejouer le chapitre      [Echap] quitter")
+        HUD.ov.show(title, body, "[R] retour au menu      [Echap] quitter")
         G.state = 'end'
         mouse.locked = False
         Blink.set_vision(False)
@@ -222,19 +299,27 @@ class UI:
         Blink.set_vision(False)
         Blink.cancel_aim()
         HUD.ov.show("OUBLIÉ", "Le Baron n'aura même pas eu besoin de t'effacer.\n"
-                    "Ton nom se perd dans l'océan.", "[R] recommencer      [Echap] quitter")
+                    "Ton nom se perd dans l'océan.", "[R] recommencer le niveau      [Echap] quitter")
 
     # ------------------------------------------------------------ boucle de jeu
     @staticmethod
     def player_update(dt):
         P.update(dt, Opt.sens, Opt.fov)
         Blink.update(dt)
+        texts = Marin.level['mem_text']
         for _ in range(Marin.update_memories(P.x, P.z, G.t, dt)):
-            G.say(MEM_TEXT[min(P.mem, 2)], 6)
+            G.say(texts[min(P.mem, len(texts) - 1)], 6)
             P.mem += 1
-            if P.mem >= 3 and not G.door_open:
-                G.door_open = True
+        if P.mem >= Marin.mem_total and not G.door_open:
+            G.door_open = True
+            if Marin.door is not None:
                 Marin.open_door()
+            if Marin.exit_pos is not None:
+                Marin.activate_exit()
+                G.say("Les trois souvenirs sont à toi : l'écoutille s'ouvre.", 5)
+        if Marin.exit_active and math.hypot(P.x - Marin.exit_pos[0], P.z - Marin.exit_pos[1]) < 1.8:
+            UI.level_complete()
+            return
         if P.hp <= 0:
             UI.die()
             return

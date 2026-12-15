@@ -11,14 +11,14 @@ class Steath:
 
     @staticmethod
     def melee():
-        if P.cd > 0:
+        if P.cd > 0 or P.hidden:
             return
         P.cd = 0.55
         ry = math.radians(P.yaw)
         fx, fz = math.sin(ry), math.cos(ry)
         best, bd = None, 2.1
         for g in guards:
-            if g.state in ('down', 'dead'):
+            if g.state in ('down', 'dead') or abs(g.y - P.y) > 1.6:
                 continue
             dx, dz = g.x - P.x, g.z - P.z
             d = math.hypot(dx, dz)
@@ -38,9 +38,11 @@ class Steath:
 
     @staticmethod
     def choke():
+        if P.hidden:
+            return
         best, bd = None, 1.9
         for g in guards:
-            if g.state in ('down', 'dead', 'chase'):
+            if g.state in ('down', 'dead', 'chase') or abs(g.y - P.y) > 1.6:
                 continue
             d = math.hypot(g.x - P.x, g.z - P.z)
             if d < bd:

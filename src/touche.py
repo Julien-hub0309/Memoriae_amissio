@@ -4,7 +4,7 @@
 from ursina import *
 import math
 
-from map.sous_marin import BARON_POS
+from map.sous_marin import Marin
 from module.personnage import P, G
 from module.combat_furtif import Steath
 from pouvoir.blink import Blink
@@ -18,6 +18,10 @@ class Touche:
     def input(key):
         if G.state == 'menu':
             return
+        if G.state == 'levels':
+            if key == 'escape':
+                UI.back_main()
+            return
         if G.state == 'pause':
             if key == 'escape':
                 UI.resume()
@@ -30,9 +34,13 @@ class Touche:
             if key in ('space', 'enter', 'left mouse down'):
                 UI.next_intro()
             return
+        if G.state == 'levelend':
+            if key in ('space', 'enter'):
+                UI.next_level()
+            return
         if G.state in ('dead', 'end'):
             if key == 'r':
-                UI.restart()
+                UI.retry_level() if G.state == 'dead' else UI.restart()
             if key == 'escape':
                 application.quit()
             return
@@ -52,7 +60,8 @@ class Touche:
         elif key == 'e':
             Steath.choke()
         elif key == 'f':
-            if G.door_open and math.hypot(P.x - BARON_POS[0], P.z - BARON_POS[1]) < 3.6:
+            if Marin.baron_pos and G.door_open and not P.hidden and \
+                    math.hypot(P.x - Marin.baron_pos[0], P.z - Marin.baron_pos[1]) < 3.6:
                 G.state = 'choice'
                 mouse.locked = False
                 HUD.ov.show("LE BARON DU NOUVEAU MONDE",
@@ -62,3 +71,5 @@ class Touche:
                             "2  -  REVANCHE : le destituer devant la ville\n"
                             "3  -  OUBLIER : tourner le dos et laisser la mémoire fuir",
                             "Quelle fin choisir ?")
+            else:
+                UI.toggle_hide()
