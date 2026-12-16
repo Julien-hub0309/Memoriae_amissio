@@ -1,11 +1,14 @@
 # ----------------------------------------------------------------------------
-# Personnage : état du joueur (P) + état global de la partie (G)
+# Personnage : état du joueur (P), état global (G) et bras en vue subjective (Bras)
+#   - main droite : l'épée (attaque, parade)
+#   - main gauche : le tatouage du sage (clignement, vision sombre)
 # Dépend uniquement de map.sous_marin.
 # ----------------------------------------------------------------------------
 from ursina import *
-import math
+import math, random
 
-from map.sous_marin import Marin, CS, blocked, ground_at, light_at, floor_h
+from map.sous_marin import (Marin, CS, C, Color, GOLD, blocked, ground_at,
+                            light_at, floor_h, ledge_ahead)
 
 
 class G:
@@ -26,18 +29,30 @@ class G:
         G.msg_t = dur
 
 
+def _ease(a):
+    a = max(0.0, min(1.0, a))
+    return a * a * (3 - 2 * a)
+
+
 class P:
     x = y = z = 0.0
     vy = 0.0; yaw = 0.0; pitch = 0.0; eye = 1.7
     hp = 100.0; mana = 100.0
     grounded = True; crouch = False; sprint = False; moving = False
-    vis = 0.3
+    vis = 0.0
     kills = 0; spared = 0; alerts = 0; mem = 0
     snap = (0, 0, 0)        # (tués, épargnés, alertes) au début du niveau
     cd = 0.0; aiming = False; vision = False; fov_kick = 0.0
     hidden = False; hide_from = (0.0, 0.0)
     cam_y = 0.0
     cam_pivot = None
+    # --- bruit produit par le personnage (0..1) ---
+    noise = 0.0; noise_base = 0.0; spike = 0.0
+    # --- escalade ---
+    mantle = None; climb_cd = 0.0
+    # --- combat ---
+    swing_t = 0.0; swing_hit = False; block = False; block_t = 0.0
+    shake = 0.0
 
     @staticmethod
     def build():
@@ -56,6 +71,8 @@ class P:
         P.hp = 100.0; P.mana = 100.0; P.mem = 0
         P.vy = 0.0; P.hidden = False; P.eye = 1.7; P.cd = 0.0
         P.aiming = False; P.vision = False; P.fov_kick = 0.0
+        P.mantle = None; P.swing_t = 0.0; P.block = False; P.block_t = 0.0
+        P.noise = P.noise_base = P.spike = 0.0; P.shake = 0.0; P.climb_cd = 0.0
         sc, sr = Marin.start
         P.x, P.z = sc * CS, sr * CS
         P.y = floor_h(P.x, P.z)
@@ -63,13 +80,71 @@ class P:
         P.yaw = float(Marin.level.get('yaw', 0)); P.pitch = 0.0
         P.grounded = True
 
+    # ------------------------------------------------------------ bruit / dégâts
+    @staticmethod
+    def make_noise(v):
+        P.spike = max(P.spike, min(1.0, v))
+
+    @staticmethod
+    def take_hit(dmg, ax, az, attacker=None):
+        """Coup reçu de (ax, az). Retourne 'parried', 'blocked' ou 'hit'."""
+        ry = math.radians(P.yaw)
+        dx, dz = ax - P.x, az - P.z
+        d = max(math.hypot(dx, dz), 0.01)
+        facing = (dx * math.sin(ry) + dz * math.cos(ry)) / d > 0.1
+        if P.block and facing and not P.hidden:
+            if P.block_t < 0.30:                           # parade parfaite : le garde est étourdi
+                if attacker is not None:
+                    attacker.stun = 1.5
+                    attacker.phase = 0
+                    attacker.pt = 0.0
+                P.make_noise(1.0); P.shake = 0.5
+                G.say('PARADE !  Riposte !', 1.0)
+                return 'parried'
+            P.hp -= dmg * 0.15
+            P.make_noise(0.9); P.shake = 0.25
+            G.say('Paré', 0.5)
+            return 'blocked'
+        P.hp -= dmg
+        G.hurt = 0.45; P.shake = 0.7
+        P.make_noise(0.6)
+        return 'hit'
+
+    # ------------------------------------------------------------ mise à jour
+    @staticmethod
+    def _start_mantle(led):
+        cx, cz, h = led
+        P.mantle = dict(t=0.0, dur=0.42 + 0.12 * max(0.0, h - P.y), x0=P.x, z0=P.z, y0=P.y,
+                        x1=cx, z1=cz, y1=h)
+        P.vy = 0.0
+        P.climb_cd = 0.5
+        P.make_noise(0.5)
+
     @staticmethod
     def update(dt, sens, fov):
         # regard
         mv = mouse.velocity
         P.yaw += clamp(mv[0], -0.3, 0.3) * sens
         P.pitch = clamp(P.pitch - clamp(mv[1], -0.3, 0.3) * sens, -85, 85)
-        if P.hidden:                                       # caché : on observe, on ne bouge pas
+        P.climb_cd = max(0.0, P.climb_cd - dt)
+        P.block_t = P.block_t + dt if P.block else 0.0
+        landed_noise = 0.0
+
+        if P.mantle is not None:                           # --- escalade en cours ---
+            m = P.mantle
+            m['t'] += dt
+            k = min(1.0, m['t'] / m['dur'])
+            P.y = m['y0'] + (m['y1'] - m['y0']) * _ease(k * 1.7)
+            kx = _ease((k - 0.35) / 0.65)
+            P.x = m['x0'] + (m['x1'] - m['x0']) * kx
+            P.z = m['z0'] + (m['z1'] - m['z0']) * kx
+            P.moving = P.sprint = False
+            if k >= 1.0:
+                P.x, P.y, P.z = m['x1'], m['y1'], m['z1']
+                P.mantle = None
+                P.grounded = True
+                P.vy = 0.0
+        elif P.hidden:                                     # caché : on observe, on ne bouge pas
             P.moving = P.sprint = P.crouch = False
             P.eye += (1.5 - P.eye) * min(1, 10 * dt)
             P.vis = 0.0
@@ -77,8 +152,12 @@ class P:
             fwd = held_keys['w'] + held_keys['z'] - held_keys['s']     # ZQSD et WASD
             side = held_keys['d'] - held_keys['a'] - held_keys['q']
             P.crouch = bool(held_keys['left control'] or held_keys['c'])
-            P.sprint = bool(held_keys['left shift']) and not P.crouch and fwd > 0
+            P.sprint = bool(held_keys['left shift']) and not P.crouch and fwd > 0 and not P.block
             speed = 2.0 if P.crouch else (6.4 if P.sprint else 4.2)
+            if P.block:
+                speed *= 0.55
+            elif P.swing_t > 0:
+                speed *= 0.8
             ry = math.radians(P.yaw)
             dx = math.sin(ry) * fwd + math.cos(ry) * side
             dz = math.cos(ry) * fwd - math.sin(ry) * side
@@ -90,26 +169,176 @@ class P:
                     P.x += dx
                 if not blocked(P.x, P.z + dz, P.y):
                     P.z += dz
-            # verticalité (marches, gradins, caisses, balcons)
-            g = ground_at(P.x, P.z, P.y)
-            if P.grounded and held_keys['space'] and not P.crouch:
-                P.vy = 7.6
-            P.vy -= 22 * dt
-            P.y += P.vy * dt
-            if P.y <= g and P.vy <= 0:
-                P.y, P.vy, P.grounded = g, 0.0, True
-            else:
-                P.grounded = False
+            # --- ESPACE : se hisser sur un rebord (caisses, piles, étagères, gradins) ou sauter ---
+            if held_keys['space'] and not P.crouch and P.climb_cd <= 0:
+                led = ledge_ahead(P.x, P.z, P.y, math.sin(ry), math.cos(ry))
+                if led:
+                    P._start_mantle(led)
+                elif P.grounded:
+                    P.vy = 7.6
+                    P.grounded = False
+            if P.mantle is None:
+                g = ground_at(P.x, P.z, P.y)
+                vy_before = P.vy
+                P.vy -= 22 * dt
+                P.y += P.vy * dt
+                if P.y <= g and P.vy <= 0:
+                    if not P.grounded and vy_before < -6:
+                        landed_noise = min(1.0, -vy_before / 13)
+                        if vy_before < -16:
+                            P.hp -= (-vy_before - 16) * 6
+                    P.y, P.vy, P.grounded = g, 0.0, True
+                else:
+                    P.grounded = False
             P.eye += ((1.0 if P.crouch else 1.7) - P.eye) * min(1, 10 * dt)
-            # visibilité = lumière x posture
+            # visibilité = lumière x posture (0 dans l'ombre noire)
             stance = 0.55 if P.crouch else (1.25 if P.sprint else (1.0 if P.moving else 0.8))
-            P.vis = clamp(light_at(P.x, P.z) * stance, 0.12, 1.25)
+            P.vis = clamp(light_at(P.x, P.z) * stance, 0.0, 1.25)
         P.cd = max(0, P.cd - dt)
-        # caméra (lissage vertical : une marche ne secoue pas la vue)
+
+        # --- bruit produit par le personnage ---
+        if landed_noise:
+            P.make_noise(landed_noise)
+        if P.hidden:
+            tgt = 0.0
+        elif P.mantle is not None:
+            tgt = 0.5
+        elif P.moving:
+            tgt = 1.0 if P.sprint else (0.18 if P.crouch else 0.42)
+        else:
+            tgt = 0.02 if P.crouch else 0.06
+        P.noise_base += (tgt - P.noise_base) * min(1, (9 if tgt > P.noise_base else 3) * dt)
+        P.spike = max(0.0, P.spike - 2.0 * dt)
+        P.noise = max(P.noise_base, P.spike)
+
+        # --- caméra (lissage vertical, secousse des coups) ---
         d = P.y - P.cam_y
         P.cam_y = P.y if abs(d) > 1.2 else P.cam_y + d * min(1, 16 * dt)
-        P.cam_pivot.position = (P.x, P.cam_y + P.eye, P.z)
+        sh = P.shake * 0.05
+        P.shake = max(0.0, P.shake - 4 * dt)
+        P.cam_pivot.position = (P.x + random.uniform(-sh, sh), P.cam_y + P.eye + random.uniform(-sh, sh), P.z)
         P.cam_pivot.rotation_y = P.yaw
         camera.rotation_x = P.pitch
         P.fov_kick *= math.exp(-8 * dt)
         camera.fov = fov + P.fov_kick + (6 if P.sprint else 0)
+
+
+class Bras:
+    """Bras en vue subjective : droite = épée ; gauche = main au tatouage lumineux."""
+    R = S = L = None
+    tat = []
+    _v = {}
+
+    @staticmethod
+    def build():
+        SLEEVE, SKIN, STEEL = C(30, 48, 58), C(196, 152, 122), C(206, 215, 226)
+        LEATHER = C(40, 28, 22)
+        parts = []
+
+        def ent(**kw):
+            e = Entity(**kw)
+            parts.append(e)
+            return e
+
+        # --- bras droit + épée ---
+        Bras.R = Entity(parent=camera, position=(0.30, -0.30, 0.55))
+        ent(parent=Bras.R, model='cube', color=SLEEVE, scale=(0.10, 0.10, 0.36), position=(0.04, -0.06, -0.14))
+        ent(parent=Bras.R, model='cube', color=GOLD, scale=(0.105, 0.105, 0.025), position=(0.03, -0.045, 0.03))
+        ent(parent=Bras.R, model='cube', color=SKIN, scale=(0.085, 0.085, 0.10), position=(0.02, -0.02, 0.07))
+        Bras.S = Entity(parent=Bras.R, position=(0.02, 0.0, 0.09), rotation_x=55)
+        ent(parent=Bras.S, model='cube', color=LEATHER, scale=(0.032, 0.15, 0.032), y=-0.01)
+        ent(parent=Bras.S, model='sphere', color=GOLD, scale=0.045, y=-0.10)
+        ent(parent=Bras.S, model='cube', color=GOLD, scale=(0.19, 0.024, 0.036), y=0.07)
+        ent(parent=Bras.S, model='cube', color=STEEL, scale=(0.026, 0.66, 0.008), y=0.41)
+        ent(parent=Bras.S, model='cube', color=C(120, 130, 142), scale=(0.008, 0.60, 0.010), y=0.40)
+        # --- bras gauche + tatouage ---
+        Bras.L = Entity(parent=camera, position=(-0.30, -0.30, 0.55))
+        ent(parent=Bras.L, model='cube', color=SLEEVE, scale=(0.10, 0.10, 0.36), position=(-0.04, -0.06, -0.14))
+        ent(parent=Bras.L, model='cube', color=GOLD, scale=(0.105, 0.105, 0.025), position=(-0.03, -0.045, 0.03))
+        ent(parent=Bras.L, model='cube', color=SKIN, scale=(0.095, 0.035, 0.11), position=(-0.02, 0.0, 0.08))
+        ent(parent=Bras.L, model='cube', color=SKIN, scale=(0.09, 0.022, 0.05), position=(-0.02, -0.004, 0.14))
+        Bras.tat = []
+        ring = ent(parent=Bras.L, model='circle', color=C(80, 220, 255), scale=0.078, rotation_x=90,
+                   position=(-0.02, 0.0215, 0.085), double_sided=True)
+        ent(parent=Bras.L, model='circle', color=SKIN, scale=0.058, rotation_x=90,
+            position=(-0.02, 0.0225, 0.085), double_sided=True)
+        Bras.tat.append(ring)
+        for ang in (0, 60, 120):                                  # runes du sage
+            Bras.tat.append(ent(parent=Bras.L, model='cube', color=C(80, 220, 255), scale=(0.006, 0.002, 0.05),
+                                position=(-0.02, 0.0238, 0.085), rotation_y=ang))
+        Bras.tat.append(ent(parent=Bras.L, model='circle', color=C(80, 220, 255), scale=0.014, rotation_x=90,
+                            position=(-0.02, 0.0245, 0.085), double_sided=True))
+        for i, e in enumerate(parts):                             # toujours devant le décor, dans l'ordre
+            e.setBin('fixed', 60 + i)
+            e.setDepthTest(False)
+            e.setDepthWrite(False)
+        Bras._v = {}
+
+    @staticmethod
+    def _ap(key, target, dt, rate=14.0):
+        cur = Bras._v.get(key, target)
+        cur += (target - cur) * min(1.0, rate * dt)
+        Bras._v[key] = cur
+        return cur
+
+    @staticmethod
+    def update(dt):
+        show = not P.hidden
+        if Bras.R.enabled != show:
+            Bras.R.enabled = Bras.L.enabled = show
+        if not show:
+            return
+        t = G.t
+        walking = P.moving and P.grounded
+        bx = math.sin(t * (11 if P.sprint else 7)) * 0.012 if walking else math.sin(t * 1.6) * 0.003
+        by = abs(math.sin(t * (11 if P.sprint else 7))) * 0.014 if walking else math.sin(t * 1.3) * 0.003
+        lift = 0.16 if P.mantle is not None else 0.0
+
+        # ---------------- main droite : épée ----------------
+        tx, ty, tz, rz, sx = 0.30, -0.30, 0.55, 0.0, 55.0
+        if P.block:
+            tx, ty, tz, rz, sx = 0.05, -0.15, 0.58, -10.0, 8.0
+        if P.mantle is not None:
+            sx = 30.0
+        if P.swing_t > 0:
+            u = P.swing_t / 0.45
+            if u < 0.30:
+                e = _ease(u / 0.30)
+                tx, ty, rz, sx = lerp(0.30, 0.40, e), lerp(-0.30, -0.16, e), lerp(0, -35, e), lerp(55, 20, e)
+            elif u < 0.65:
+                e = _ease((u - 0.30) / 0.35)
+                tx, ty, rz, sx = lerp(0.40, -0.06, e), lerp(-0.16, -0.36, e), lerp(-35, 70, e), lerp(20, 100, e)
+            else:
+                e = _ease((u - 0.65) / 0.35)
+                tx, ty, rz, sx = lerp(-0.06, 0.30, e), lerp(-0.36, -0.30, e), lerp(70, 0, e), lerp(100, 55, e)
+            px, py, pz, prz, psx = tx, ty, tz, rz, sx
+        else:
+            px = Bras._ap('rx', tx, dt); py = Bras._ap('ry', ty, dt); pz = Bras._ap('rz_', tz, dt)
+            prz = Bras._ap('rrz', rz, dt); psx = Bras._ap('rsx', sx, dt)
+        Bras.R.position = (px + bx, py + by + lift, pz)
+        Bras.R.rotation_z = prz
+        Bras.S.rotation_x = psx
+
+        # ---------------- main gauche : tatouage ----------------
+        lx, ly, lz, lrx = -0.30, -0.30, 0.55, 0.0
+        if P.aiming:
+            lx, ly, lz, lrx = -0.12, -0.12, 0.50, -30.0
+        elif P.vision:
+            lx, ly, lz, lrx = -0.20, -0.10, 0.48, -20.0
+        px = Bras._ap('lx', lx, dt, 12); py = Bras._ap('ly', ly, dt, 12)
+        pz = Bras._ap('lz', lz, dt, 12); prx = Bras._ap('lrx', lrx, dt, 12)
+        Bras.L.position = (px - bx, py + by + lift, pz)
+        Bras.L.rotation_x = prx
+
+        glow = 0.25 + 0.25 * (P.mana / 100.0) + 0.1 * math.sin(t * 3)
+        if P.aiming:
+            glow = 1.0
+        elif P.vision:
+            glow = 0.9
+        glow = min(1.0, glow + G.blink_flash * 1.5)
+        if P.vision:
+            col = Color(1.0 * glow, 0.72 * glow, 0.25 * glow, 1)      # ambre : vision sombre
+        else:
+            col = Color(0.25 * glow, 0.88 * glow, 1.0 * glow, 1)      # cyan : clignement
+        for e in Bras.tat:
+            e.color = col

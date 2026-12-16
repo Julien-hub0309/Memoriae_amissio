@@ -8,6 +8,8 @@ from map.sous_marin import Color, C, GOLD, GOLD_D, CREAM, Marin, LEVELS, floor_h
 from module.personnage import P, G
 from module.garde import guards, Guard
 from pouvoir.blink import Blink
+from module.personnage import Bras
+from module.combat_furtif import Combat
 from src.hud import HUD
 
 
@@ -23,15 +25,15 @@ class UI:
     _opt_from = ['menu']
 
     COMMANDS = ("COMMANDES",
-                "ZQSD / WASD : bouger      Souris : regarder\n"
-                "Maj : courir (bruyant)      Ctrl ou C : s'accroupir      Espace : sauter\n"
-                "Clic droit (maintenir puis relâcher) : CLIGNEMENT\n"
-                "V (maintenir) : VISION SOMBRE, voit les gardes à travers les murs\n"
-                "E : étrangler par derrière (non létal)      Clic gauche : tuer\n"
-                "F : se cacher dans un casier ou une alcôve (et en sortir)\n\n"
-                "Reste dans l'ombre et accroupi : les lampes te trahissent.\n"
-                "Les caisses te cachent. Les gradins et balcons échappent à la vue.\n"
-                "Un garde ne voit que ce qu'il voit : aucun ne couvre l'angle mort d'un autre.",
+                "ZQSD / WASD : bouger      Souris : regarder      Ctrl ou C : s'accroupir\n"
+                "Maj : courir (très bruyant)      ESPACE : sauter, ou SE HISSER sur un rebord\n"
+                "Clic droit (main gauche, tatouage) : CLIGNEMENT (maintenir, relâcher)\n"
+                "V (maintenir) : VISION SOMBRE      F : se cacher / sortir de cachette\n"
+                "Clic gauche (main droite, épée) : frapper, tuer en silence un garde non alerté\n"
+                "G (maintenir) : PARER. Pile avant son coup = parade parfaite, puis riposte\n"
+                "E : étrangler un garde dans le dos (non létal)\n\n"
+                "Surveille la jauge BRUIT : courir, grimper, combattre s'entendent de loin.\n"
+                "Dans l'ombre noire tu es invisible. Aucun garde ne couvre l'angle d'un autre.",
                 "[ESPACE] commencer")
 
     # ------------------------------------------------------------------ menus
@@ -78,6 +80,7 @@ class UI:
     def pause_game():
         Blink.set_vision(False)
         Blink.cancel_aim()
+        P.block = False
         UI.show_menu(UI.pause_m, 'pause')
 
     @staticmethod
@@ -305,7 +308,9 @@ class UI:
     @staticmethod
     def player_update(dt):
         P.update(dt, Opt.sens, Opt.fov)
+        Combat.update(dt)
         Blink.update(dt)
+        Bras.update(dt)
         texts = Marin.level['mem_text']
         for _ in range(Marin.update_memories(P.x, P.z, G.t, dt)):
             G.say(texts[min(P.mem, len(texts) - 1)], 6)

@@ -20,7 +20,7 @@ if '--check' in sys.argv:                       # outil de level design : pas de
 app = Ursina(title='Memoriae Amissio', borderless=False, development_mode=False)
 
 from map.sous_marin import C
-from module.personnage import P
+from module.personnage import P, Bras
 from pouvoir.blink import Blink
 from src.hud import HUD
 from src.ui import Opt, UI
@@ -40,6 +40,7 @@ camera.clip_plane_far = 90
 
 # 3) Construction de l'interface (les niveaux se chargent à la demande : UI.load_level)
 P.build()
+Bras.build()
 Blink.build()
 HUD.build()
 UI.build()

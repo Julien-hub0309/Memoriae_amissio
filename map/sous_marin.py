@@ -6,13 +6,18 @@
 # LÉGENDE DES CARTES
 #   #  mur          .  sol          S  départ      m  souvenir     X  sortie
 #   1..5  sol surélevé (0.8 m par cran : marches, gradins, balcons)
-#   C  caisse (couvert, 1.1 m : saut nécessaire)
+#   C  caisse (1.1 m)   H  pile de caisses (2.2 m)   Y  étagère haute (3.0 m)
+#      -> tous GRIMPABLES (ESPACE devant le rebord, portée 2.3 m)
 #   L  casier  /  A  alcôve à rideau   -> CACHETTES (touche F)
 #   P  pilier   W  baie vitrée   D  porte du Baron   B  le Baron
 # ----------------------------------------------------------------------------
 from ursina import *
 import math, random
 from collections import deque
+try:
+    from panda3d.core import TransparencyAttrib
+except Exception:
+    TransparencyAttrib = None
 
 try:
     from ursina.color import Color
@@ -39,8 +44,11 @@ STEP = 0.85         # hauteur franchissable à pied (marche)
 EYE = 1.7
 BIG = 999.0
 FLOORH = {'1': 0.8, '2': 1.6, '3': 2.4, '4': 3.2, '5': 4.0}
-OBJH = {'C': 1.1, 'L': 2.0, 'A': 2.2, 'B': 1.0}
+OBJH = {'C': 1.1, 'H': 2.2, 'Y': 3.0, 'L': 2.0, 'A': 2.2, 'B': 1.0}
+CLIMB = set('12345CHY')   # surfaces sur lesquelles on peut se hisser
+REACH = 2.3               # hauteur de saisie au-dessus de ses pieds
 HIDECH = 'LA'
+LAMP_SCALE = 1.6    # les rayons des niveaux sont multipliés par ce facteur (~1/3 du sol reste noir)
 SEE_R = 16.0        # portée de vision max d'un garde (lumière 1.0, debout)
 
 
@@ -66,138 +74,173 @@ def _rows(g):
     return [''.join(r) for r in g]
 
 
-def _stairs_row(g, r, c0, c1, ch):
-    _fill(g, c0, r, c1, r, ch)
+def _corr(g, pts, ch='.'):
+    """Couloirs de 2 cases de large reliant des points (segments horizontaux/verticaux)."""
+    for (c0, r0), (c1, r1) in zip(pts, pts[1:]):
+        if r0 == r1:
+            _fill(g, min(c0, c1), r0, max(c0, c1) + 1, r0 + 1, ch)
+        else:
+            _fill(g, c0, min(r0, r1), c0 + 1, max(r0, r1) + 1, ch)
 
 
 # ----------------------------------------------------------------------------
-# NIVEAU 1 : LES ÉCOUTILLES  (apprentissage : 3 gardes, 3 compartiments)
+# NIVEAU 1 : LES ÉCOUTILLES  (docks : cales, pyramide de grues, gantries)
 # ----------------------------------------------------------------------------
 def _level1():
-    g = _grid(36, 26)
-    _fill(g, 1, 20, 6, 24)                                 # vestibule
-    _fill(g, 3, 14, 4, 19)                                 # couloir 1
-    _fill(g, 1, 6, 12, 13)                                 # cale A
-    _fill(g, 13, 9, 16, 9); _fill(g, 16, 4, 16, 8); _fill(g, 17, 4, 17, 4)     # couloir 2 (coudé)
-    _fill(g, 18, 2, 30, 9)                                 # cale B
-    _fill(g, 19, 10, 19, 12); _fill(g, 20, 12, 22, 12); _fill(g, 22, 13, 22, 14)  # couloir 3 (coudé)
-    _fill(g, 20, 15, 33, 23)                               # cale C
-    _set(g, 'S', (2, 23))
-    _set(g, 'X', (32, 22))
-    _set(g, 'C', (5, 8), (6, 8), (9, 11), (4, 12), (24, 7), (25, 7), (26, 18), (27, 21))
-    _set(g, 'L', (1, 11), (12, 7), (30, 3), (19, 8), (33, 17))
-    _set(g, 'A', (28, 9))
-    _set(g, 'P', (24, 4), (24, 5), (27, 19), (28, 19))
+    g = _grid(48, 42)
+    _fill(g, 1, 26, 7, 32)                                       # vestibule (départ)
+    _corr(g, [(4, 18), (4, 25)])                                 # couloir vestibule -> cale A
+    _fill(g, 1, 6, 14, 17)                                       # cale A
+    for r in range(7, 17):                                       # gantry ouest : 3 marches
+        _set(g, '3', (1, r)); _set(g, '2', (2, r)); _set(g, '1', (3, r))
+    _corr(g, [(6, 22), (10, 22), (10, 28)])                      # branche vers l'entrepôt D
+    _fill(g, 12, 27, 19, 32)                                     # entrepôt D
+    _corr(g, [(15, 12), (19, 12), (19, 6), (22, 6)])             # couloir A -> B (coudé)
+    _fill(g, 23, 2, 37, 13)                                      # cale B
+    _fill(g, 27, 5, 33, 11, '1'); _fill(g, 28, 6, 32, 10, '2')   # pyramide des grues
+    _fill(g, 29, 7, 31, 9, '3'); _set(g, '4', (30, 8))
+    _corr(g, [(38, 11), (42, 11), (42, 20)])                     # couloir B -> C (coudé)
+    _fill(g, 37, 21, 46, 32)                                     # cale C
+    for r in range(23, 31):                                      # gantry est de C
+        _set(g, '1', (44, r)); _set(g, '2', (45, r)); _set(g, '3', (46, r))
+    _corr(g, [(41, 33), (41, 35)])                               # couloir C -> sortie
+    _fill(g, 28, 36, 46, 40)                                     # salle de l'écoutille
+    _set(g, 'S', (2, 31)); _set(g, 'X', (45, 39))
+    _set(g, 'C', (6, 9), (7, 9), (8, 14), (12, 10), (5, 29), (6, 29), (15, 29), (16, 29),
+         (25, 4), (26, 4), (35, 12), (38, 26), (41, 26), (40, 27), (34, 38), (40, 37))
+    _set(g, 'H', (6, 12), (7, 12), (24, 3), (25, 3), (36, 3), (36, 4), (39, 22))
+    _set(g, 'Y', (13, 7), (13, 16), (24, 10), (35, 5))
+    _set(g, 'L', (14, 9), (1, 17), (14, 15), (1, 32), (19, 28), (37, 6), (24, 8), (37, 32), (46, 21), (46, 37))
+    _set(g, 'A', (8, 6), (12, 32), (35, 3), (29, 40))
     return dict(
-        mems=[(2, 7), (29, 8), (21, 22)],
-        name="Niveau I : Les Écoutilles", wall_h=4.2, theme='docks', rows=_rows(g), yaw=0,
+        mems=[(1, 10), (24, 12), (18, 29)],
+        name="Niveau I : Les Écoutilles", wall_h=7.0, theme='docks', rows=_rows(g), yaw=0,
         intro=[("LES ÉCOUTILLES",
                 "Novus Orbis. Un monde sans règle, sans justice,\n"
                 "bâti sur l'océan de ceux qu'on a oubliés.\n\n"
-                "Les docks du Nouveau Monde. Trois souvenirs du dernier sage\n"
-                "dorment dans ces cales : récupère-les, puis rejoins l'écoutille.\n"
-                "Un garde par cale. Aucun ne couvre l'angle mort d'un autre.",
+                "Les docks : quatre cales, des gantries, une pyramide de grues.\n"
+                "Trois souvenirs du dernier sage y dorment. Récupère-les,\n"
+                "puis rejoins l'écoutille. Un garde par zone, jamais deux.",
                 "[ESPACE] continuer")],
         mem_text=["Souvenir I : un phare, une enfant qui rit. Puis l'eau.",
                   "Souvenir II : le Baron promettait un monde sans dette.",
                   "Souvenir III : on a scellé les écoutilles de la Haute Cité."],
-        lamps=[(3, 17, 4.5), (6, 8, 5), (10, 12, 4.5), (22, 5, 5), (28, 7, 5), (26, 20, 5), (31, 19, 4.5)],
-        guards=[dict(type='patrol', route=[(10, 7), (10, 12)]),
-                dict(type='patrol', route=[(20, 3), (28, 3)]),
-                dict(type='sentry', at=(31, 17), yaw=270, sweep=50)])
+        lamps=[(4, 21, 5), (8, 11, 6), (12, 15, 5), (11, 29, 5), (16, 30, 5), (27, 4, 6), (34, 9, 6),
+               (30, 12, 5), (41, 25, 6), (43, 30, 5), (38, 38, 6), (44, 39, 5)],
+        guards=[dict(type='patrol', route=[(10, 9), (10, 15)]),
+                dict(type='sentry', at=(18, 30), yaw=270, sweep=40),
+                dict(type='sentry', at=(30, 8), yaw=90, sweep=80),
+                dict(type='patrol', route=[(39, 24), (43, 24), (43, 30), (39, 30)]),
+                dict(type='sentry', at=(30, 38), yaw=90, sweep=35)])
 
 
 # ----------------------------------------------------------------------------
-# NIVEAU 2 : L'OPÉRA DES SIRÈNES  (gradins, scène, balcons, coulisses)
+# NIVEAU 2 : L'OPÉRA DES SIRÈNES  (gradins, scène, passerelle à 3,2 m, loges)
 # ----------------------------------------------------------------------------
 def _level2():
-    g = _grid(40, 30)
-    _fill(g, 1, 22, 8, 28)                                 # foyer
-    _fill(g, 9, 25, 11, 25); _fill(g, 11, 22, 11, 24); _fill(g, 11, 21, 13, 21)   # couloir coudé
-    _fill(g, 14, 10, 30, 24)                               # salle
-    for r in range(12, 20):                                # balcon ouest : 3 gradins
-        _set(g, '1', (16, r)); _set(g, '2', (15, r)); _set(g, '3', (14, r))
-    for r in range(12, 23):                                # balcon est
-        _set(g, '1', (28, r)); _set(g, '2', (29, r)); _set(g, '3', (30, r))
-    _fill(g, 17, 11, 27, 11, '1'); _fill(g, 17, 10, 27, 10, '2')     # scène
-    _fill(g, 14, 2, 30, 8)                                 # coulisses
-    _fill(g, 31, 10, 33, 10); _fill(g, 33, 5, 33, 9); _fill(g, 31, 5, 32, 5)     # couloir coudé hall -> coulisses
-    _fill(g, 13, 6, 13, 6); _fill(g, 10, 6, 12, 6); _fill(g, 10, 7, 10, 7)       # couloir vers la sortie
-    _fill(g, 2, 3, 9, 9)                                   # salle de sortie
-    _set(g, 'S', (2, 27))
-    _set(g, 'X', (3, 4))
-    _set(g, 'L', (28, 10))
-    for r in (15, 17, 19):
-        for c in range(19, 26):
-            if (c + r) % 4:
+    g = _grid(58, 46)
+    _fill(g, 1, 36, 10, 44)                                      # foyer (départ)
+    _corr(g, [(11, 40), (15, 40), (15, 33)])                     # foyer -> salle (coudé)
+    _fill(g, 17, 12, 41, 34)                                     # grande salle
+    _fill(g, 17, 11, 41, 11, '4')                                # passerelle au-dessus de la scène
+    for r in range(12, 30):                                      # balcon ouest : 4 marches
+        _set(g, '4', (17, r)); _set(g, '3', (18, r)); _set(g, '2', (19, r)); _set(g, '1', (20, r))
+    for r in range(12, 32):                                      # balcon est
+        _set(g, '4', (41, r)); _set(g, '3', (40, r)); _set(g, '2', (39, r)); _set(g, '1', (38, r))
+    for c in range(22, 37):                                      # scène à 3 niveaux
+        _set(g, '1', (c, 14)); _set(g, '2', (c, 13)); _set(g, '3', (c, 12))
+    _fill(g, 18, 31, 19, 32, '3')                                # loge suspendue (escalade seule)
+    _fill(g, 17, 2, 41, 8)                                       # coulisses
+    _corr(g, [(42, 32), (46, 32), (46, 6), (42, 6)])             # long couloir est
+    _corr(g, [(16, 4), (12, 4), (12, 10)])                       # couloir vers la sortie
+    _fill(g, 2, 12, 13, 21)                                      # salle de l'écoutille
+    _set(g, 'S', (2, 43)); _set(g, 'X', (3, 13))
+    for r in (18, 26):
+        for c in range(24, 36):
+            if (c + r) % 3:
                 _set(g, 'C', (c, r))
-    _set(g, 'P', (17, 14), (27, 14), (17, 22), (27, 22))
-    _set(g, 'L', (18, 24), (26, 24), (14, 5), (30, 6), (5, 9), (9, 3), (3, 26), (8, 23))
-    _set(g, 'A', (16, 2), (19, 2), (25, 2), (28, 3), (2, 8))
-    _set(g, 'C', (6, 5), (7, 5), (22, 4), (23, 4), (5, 26), (6, 26))
+    _set(g, 'C', (20, 31), (20, 32), (4, 39), (5, 39), (5, 18), (6, 18), (30, 7), (31, 7))
+    _set(g, 'P', (23, 17), (35, 17), (23, 29), (35, 29))
+    _set(g, 'H', (24, 31), (25, 31), (33, 31), (22, 21), (37, 21), (26, 3), (27, 3))
+    _set(g, 'Y', (31, 33), (21, 33), (40, 3), (6, 19))
+    _set(g, 'L', (21, 32), (37, 32), (45, 18), (45, 24), (19, 8), (39, 8), (1, 36), (10, 44), (2, 21), (13, 13))
+    _set(g, 'A', (20, 2), (24, 2), (28, 2), (32, 2), (36, 2), (5, 36), (21, 14), (37, 14))
     return dict(
-        mems=[(14, 12), (30, 20), (28, 2)],
-        name="Niveau II : L'Opéra des Sirènes", wall_h=7.0, theme='opera', rows=_rows(g), yaw=0,
+        mems=[(17, 20), (39, 3), (18, 31)],
+        name="Niveau II : L'Opéra des Sirènes", wall_h=9.0, theme='opera', rows=_rows(g), yaw=0,
         intro=[("L'OPÉRA DES SIRÈNES",
                 "Ici, le Baron achetait les applaudissements.\n"
-                "Gradins, balcons, coulisses : le bâtiment se parcourt en hauteur.\n\n"
-                "Casiers et alcôves à rideau sont des cachettes (F).\n"
-                "Un garde par zone. Les balcons échappent au regard de la salle :\n"
-                "monte par les gradins, ou clignote.",
+                "Gradins, scène, passerelle à 3 mètres : le bâtiment se joue en hauteur.\n\n"
+                "Les rebords se grimpent (ESPACE devant un obstacle).\n"
+                "Une loge suspendue cache un souvenir : il faut grimper pour l'atteindre.\n"
+                "Dans l'ombre noire, tu n'existes plus pour les gardes.",
                 "[ESPACE] continuer")],
         mem_text=["Souvenir I : la première représentation. Le public riait.",
                   "Souvenir II : les Sages, enchaînés dans la fosse d'orchestre.",
                   "Souvenir III : un rideau se ferme. Plus personne n'applaudit."],
-        lamps=[(4, 25, 5), (22, 19, 6, 2.8), (22, 12, 5, 3.0), (15, 15, 4.5, 4.4), (29, 18, 4.5, 4.4),
-               (20, 5, 5), (27, 5, 5), (6, 6, 5)],
-        guards=[dict(type='patrol', route=[(7, 23), (7, 27)]),
-                dict(type='sentry', at=(30, 14), yaw=270, sweep=45),
-                dict(type='patrol', route=[(16, 5), (28, 5)]),
-                dict(type='sentry', at=(8, 4), yaw=270, sweep=50)])
+        lamps=[(5, 40, 6), (13, 40, 4), (24, 22, 7, 2.8), (34, 22, 7, 2.8), (24, 16, 5, 3.4),
+               (34, 16, 5, 3.4), (29, 6, 7), (20, 5, 5), (38, 5, 5), (46, 20, 5), (46, 10, 4), (8, 16, 6),
+               (30, 31, 6)],
+        guards=[dict(type='patrol', route=[(8, 38), (8, 43)]),
+                dict(type='patrol', route=[(24, 22), (34, 22)]),
+                dict(type='patrol', route=[(46, 14), (46, 26)]),
+                dict(type='patrol', route=[(21, 5), (37, 5)]),
+                dict(type='sentry', at=(3, 20), yaw=45, sweep=45)])
 
 
 # ----------------------------------------------------------------------------
-# NIVEAU 3 : LE PALAIS DU BARON  (bibliothèque, salle de bal à gradins, trône)
+# NIVEAU 3 : LE PALAIS DU BARON  (bibliothèque, bal à galerie, serre, trône)
 # ----------------------------------------------------------------------------
 def _level3():
-    g = _grid(42, 28)
-    _fill(g, 1, 21, 8, 26)                                 # cour d'entrée
-    _fill(g, 3, 12, 4, 20)                                 # couloir
-    _fill(g, 1, 2, 10, 11)                                 # bibliothèque
-    _fill(g, 11, 4, 14, 4); _fill(g, 14, 5, 14, 12); _fill(g, 15, 12, 15, 12)    # couloir coudé
-    _fill(g, 16, 10, 28, 24)                               # salle de bal
-    for c in range(18, 27):                                # gradins nord
-        _set(g, '1', (c, 12)); _set(g, '2', (c, 11)); _set(g, '3', (c, 10))
-    _fill(g, 9, 21, 9, 21); _fill(g, 10, 21, 12, 21); _fill(g, 12, 22, 12, 22)
-    _fill(g, 13, 22, 15, 22)
-    _fill(g, 30, 10, 40, 22)                               # salle du trône
-    _set(g, 'D', (29, 17)); _fill(g, 29, 17, 29, 17, 'D')
-    _set(g, 'S', (2, 25))
-    _set(g, 'B', (38, 16))
-    _set(g, 'P', (19, 16), (19, 20), (25, 16), (25, 20), (35, 12), (35, 20))
-    _set(g, 'C', (5, 6), (6, 6), (8, 9), (21, 14), (23, 14), (6, 24), (4, 22))
-    _set(g, 'L', (1, 9), (10, 3), (16, 24), (28, 11), (1, 24), (8, 21), (30, 21))
-    _set(g, 'A', (10, 8), (17, 12), (28, 13), (40, 21))
-    for r in range(13, 20):
-        _set(g, 'W', (41, r))
+    g = _grid(62, 48)
+    _fill(g, 1, 38, 10, 46)                                      # cour (départ)
+    _corr(g, [(5, 29), (5, 37)])                                 # cour -> bibliothèque
+    _fill(g, 1, 12, 16, 28)                                      # bibliothèque
+    for c in range(2, 16):                                       # mezzanine nord
+        _set(g, '1', (c, 15)); _set(g, '2', (c, 14)); _set(g, '3', (c, 13))
+    _corr(g, [(17, 16), (22, 16), (22, 8), (25, 8)])             # bibliothèque -> bal (coudé)
+    _fill(g, 26, 4, 46, 26)                                      # salle de bal
+    for c in range(26, 47):                                      # galerie haute au nord
+        _set(g, '1', (c, 7)); _set(g, '2', (c, 6)); _set(g, '3', (c, 5)); _set(g, '4', (c, 4))
+    _corr(g, [(47, 14), (51, 14), (51, 19)])                     # bal -> couloir du trône
+    for r in range(16, 21):
+        _set(g, '#', (52, r))
+    _fill(g, 48, 21, 60, 40)                                     # salle du trône
+    for r in range(24, 39):
+        _set(g, 'W', (61, r))
+    for c in range(50, 59):                                      # galerie sud du trône
+        _set(g, '1', (c, 38)); _set(g, '2', (c, 39)); _set(g, '3', (c, 40))
+    _corr(g, [(45, 27), (45, 31), (41, 31), (41, 33)])           # bal -> serre (coudé)
+    _fill(g, 28, 35, 42, 45)                                     # serre
+    _set(g, 'S', (2, 45)); _set(g, 'D', (51, 18)); _set(g, 'B', (58, 31))
+    _set(g, 'C', (33, 15), (34, 15), (38, 15), (39, 15), (30, 23), (31, 23), (40, 23), (41, 23),
+         (32, 40), (33, 40), (38, 42), (5, 42), (6, 42), (9, 20), (53, 28), (53, 29), (56, 24))
+    _set(g, 'P', (31, 12), (41, 12), (31, 18), (41, 18), (51, 26), (51, 34), (56, 34), (56, 26))
+    _set(g, 'H', (27, 12), (27, 13), (45, 12), (30, 36), (30, 37), (40, 44), (49, 22))
+    _set(g, 'Y', (27, 24), (45, 24), (7, 19), (7, 20), (7, 21), (11, 19), (11, 20), (11, 21), (29, 44), (49, 39))
+    _set(g, 'L', (26, 15), (46, 15), (26, 25), (46, 25), (1, 28), (16, 20), (1, 46), (10, 38), (60, 22), (60, 36))
+    _set(g, 'A', (46, 9), (26, 20), (16, 13), (3, 41), (42, 40), (36, 36), (49, 33))
     return dict(
-        mems=[(2, 3), (22, 10), (27, 23)],
-        name="Niveau III : Le Palais du Baron", wall_h=7.0, theme='palais', rows=_rows(g), yaw=0, final=True,
+        mems=[(2, 13), (44, 4), (29, 45)],
+        name="Niveau III : Le Palais du Baron", wall_h=9.0, theme='palais', rows=_rows(g), yaw=0, final=True,
         intro=[("LE PALAIS DU BARON",
                 "Destituer et oublier, faire vengeance ou revanche,\n"
                 "dans un monde sans règle et sans justice.\n\n"
-                "Trois souvenirs ouvrent la porte du trône.\n"
-                "Là-bas, face à l'océan, le Baron attend.\n"
+                "Bibliothèque, salle de bal à galerie, serre : trois souvenirs\n"
+                "ouvrent la porte du trône. Face à l'océan, le Baron attend.\n"
                 "Quelle fin choisir ?",
                 "[ESPACE] continuer")],
         mem_text=["Souvenir I : un phare, une enfant qui rit. Puis l'eau.",
                   "Souvenir II : les Sages juraient de ne jamais oublier.\nLe Baron a bu leur mémoire.",
                   "Souvenir III : tu es le dernier. Ces souvenirs pèsent plus\nque la ville entière. La porte s'ouvre."],
-        lamps=[(3, 17, 5), (5, 6, 5), (22, 17, 6), (22, 12, 5, 3.4), (34, 14, 6), (36, 18, 5), (13, 5, 4)],
-        guards=[dict(type='patrol', route=[(7, 22), (7, 25)]),
-                dict(type='sentry', at=(9, 4), yaw=270, sweep=50),
-                dict(type='patrol', route=[(17, 22), (22, 22)]),
-                dict(type='sentry', at=(36, 11), yaw=0, sweep=70)])
+        lamps=[(4, 41, 5), (6, 33, 4), (8, 17, 6), (4, 21, 5), (12, 24, 5), (30, 14, 7), (42, 14, 7),
+               (36, 23, 7), (36, 8, 6, 4.4), (55, 28, 7), (50, 36, 5), (54, 24, 5), (35, 41, 7), (31, 38, 5)],
+        guards=[dict(type='patrol', route=[(8, 40), (8, 45)]),
+                dict(type='sentry', at=(13, 24), yaw=225, sweep=45),
+                dict(type='patrol', route=[(29, 23), (43, 23)]),
+                dict(type='sentry', at=(36, 4), yaw=0, sweep=45),
+                dict(type='sentry', at=(50, 24), yaw=90, sweep=55),
+                dict(type='patrol', route=[(31, 38), (40, 38), (40, 43), (31, 43)])])
 
 
 LEVELS = [_level1(), _level2(), _level3()]
@@ -378,17 +421,41 @@ def open_door_cell(info_door):
 # ----------------------------------------------------------------------------
 # Lumières (furtivité)
 # ----------------------------------------------------------------------------
-LAMPS = []      # (x, z, rayon)
+LAMPS = []      # lampes fixes (x, z, rayon)
+DYN = []        # lumières mobiles [x, z, rayon] : lanternes des gardes
 flick = []
 
 
-def light_at(x, z):
-    l = 0.22
+def static_light(x, z):
+    l = 0.0
     for (lx, lz, rad) in LAMPS:
         d = math.hypot(x - lx, z - lz)
         if d < rad:
             l += (1 - d / rad)
+    return l
+
+
+def light_at(x, z):
+    """Lumière en un point : 0 = ombre noire (invisible à plus de ~1,6 m)."""
+    l = static_light(x, z)
+    for (lx, lz, rad) in DYN:
+        if rad > 0:
+            d = math.hypot(x - lx, z - lz)
+            if d < rad:
+                l += (1 - d / rad)
     return min(1.0, l)
+
+
+def ledge_ahead(x, z, y, fx, fz):
+    """Rebord grimpable devant le joueur : (cx, cz, hauteur du dessus) ou None."""
+    for dist in (0.7, 1.1):
+        c, r = cell_of(x + fx * dist, z + fz * dist)
+        if not (0 <= c < MW and 0 <= r < MH) or GRID[r][c] not in CLIMB:
+            continue
+        h = HT[r][c]
+        if y + STEP < h <= y + REACH:
+            return (c * CS, r * CS, h)
+    return None
 
 
 def make_lamp(x, z, rad, y=2.7, fy=0.0):
@@ -514,7 +581,7 @@ def build_world(theme):
                 box(x, 0.25, z, 1.7, 0.5, 1.7, GOLD)
                 box(x, 2.2, z, 1.45, 0.1, 1.45, GOLD)
                 box(x, WALL_H - 0.3, z, 1.8, 0.6, 1.8, GOLD)
-                make_lamp(x + 0.8, z, 5.0, 2.8)
+                make_lamp(x + 0.8, z, 6.0, 2.8)
             elif ch in FLOORH:
                 h = FLOORH[ch]
                 t = rnd.uniform(-4, 4)
@@ -523,6 +590,16 @@ def build_world(theme):
             elif ch == 'C':
                 box(x, 0.55, z, 1.7, 1.1, 1.7, C(78, 58, 40))
                 box(x, 1.1, z, 1.8, 0.08, 1.8, GOLD_D)
+            elif ch == 'H':
+                box(x, 0.55, z, 1.7, 1.1, 1.7, C(78, 58, 40))
+                box(x, 1.65, z, 1.55, 1.1, 1.55, C(96, 70, 46))
+                box(x, 1.1, z, 1.78, 0.08, 1.78, GOLD_D)
+                box(x, 2.2, z, 1.65, 0.08, 1.65, GOLD_D)
+            elif ch == 'Y':
+                box(x, 1.5, z, 1.7, 3.0, 1.7, C(64, 42, 30))
+                for yy in (0.9, 1.9):
+                    box(x, yy, z, 1.76, 0.07, 1.76, GOLD_D)
+                box(x, 3.0, z, 1.85, 0.1, 1.85, GOLD)
             elif ch == 'L':
                 box(x, 1.0, z, 1.2, 2.0, 1.2, C(42, 70, 62))
                 box(x, 1.0, z, 1.26, 0.08, 1.26, GOLD)
@@ -559,6 +636,54 @@ def build_world(theme):
            rotation_x=180, color=TEAL_D, double_sided=True)
 
 
+def build_shadows():
+    """Les cases sans aucune lumière sont des OMBRES NOIRES : on les matérialise
+    (sol sombre + volume translucide) et la visibilité du joueur y tombe à 0."""
+    cells = set()
+    for r in range(MH):
+        for c in range(MW):
+            if PASS[r][c] and static_light(c * CS, r * CS) <= 0.0:
+                cells.add((c, r))
+    used, rects = set(), []
+    for r in range(MH):
+        for c in range(MW):
+            if (c, r) not in cells or (c, r) in used:
+                continue
+            h = FH[r][c]
+            c1 = c
+            while (c1 + 1, r) in cells and (c1 + 1, r) not in used and FH[r][c1 + 1] == h:
+                c1 += 1
+            r1, ok = r, True
+            while ok:
+                nr = r1 + 1
+                for cc in range(c, c1 + 1):
+                    if (cc, nr) not in cells or (cc, nr) in used or FH[nr][cc] != h:
+                        ok = False
+                        break
+                if ok:
+                    r1 = nr
+            for rr in range(r, r1 + 1):
+                for cc in range(c, c1 + 1):
+                    used.add((cc, rr))
+            rects.append((c, r, c1, r1, h))
+    floor = Entity(parent=_ROOT)
+    vol = Entity(parent=_ROOT)
+    for (c0, r0, c1, r1, h) in rects:
+        w, d = (c1 - c0 + 1) * CS, (r1 - r0 + 1) * CS
+        cx, cz = (c0 + c1) / 2 * CS, (r0 + r1) / 2 * CS
+        Entity(parent=floor, model='cube', position=(cx, h + 0.04, cz), scale=(w, 0.02, d),
+               color=Color(0, 0, 0, 0.55))
+        Entity(parent=vol, model='cube', position=(cx, h + 1.5, cz), scale=(w, 3.0, d),
+               color=Color(0.0, 0.01, 0.03, 0.22))
+    for e in (floor, vol):
+        e.combine()
+        e.double_sided = True
+        if TransparencyAttrib is not None:
+            e.setTransparency(TransparencyAttrib.M_alpha)
+        e.setDepthWrite(False)
+    return len(cells)
+
+
 class Marin:
     """Niveau courant : chargement, décor vivant, porte, sortie, Baron, souvenirs."""
     root = None
@@ -577,6 +702,7 @@ class Marin:
     mem_total = 0
     hides = []          # centres monde (x, z)
     guard_specs = []
+    shadow_cells = 0
 
     @staticmethod
     def load(index):
@@ -584,6 +710,7 @@ class Marin:
         if Marin.root is not None:
             destroy(Marin.root)
         LAMPS.clear()
+        DYN.clear()
         flick.clear()
         lv = LEVELS[index]
         info = parse(lv)
@@ -597,7 +724,7 @@ class Marin:
         for lamp in lv['lamps']:
             c, r, rad = lamp[0], lamp[1], lamp[2]
             y = lamp[3] if len(lamp) > 3 else 2.4
-            make_lamp(c * CS, r * CS, rad, y, fy=max(0.0, FH[r][c]))
+            make_lamp(c * CS, r * CS, rad * LAMP_SCALE, y, fy=max(0.0, FH[r][c]))
 
         # baie vitrée sur l'océan (bord est)
         wrows = [r for r in range(MH) if GRID[r][MW - 1] == 'W']
@@ -667,6 +794,9 @@ class Marin:
             Entity(parent=e, model='sphere', scale=1.8, color=Color(1, 0.85, 0.4, 0.18))
             e.base = FH[r][c]
             Marin.mems.append(e)
+
+        # ombres noires : après TOUTES les lampes (pilier, niveau, Baron, sortie)
+        Marin.shadow_cells = build_shadows()
 
     @staticmethod
     def animate(dt, t):

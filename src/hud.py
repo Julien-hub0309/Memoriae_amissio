@@ -47,10 +47,12 @@ class HUD:
         HUD.bar_hp = HUD.hud_bar(0.46, C(190, 40, 40), 'VIE')
         HUD.bar_mana = HUD.hud_bar(0.40, C(70, 150, 230), 'ESSENCE')
         HUD.bar_vis = HUD.hud_bar(0.34, C(230, 190, 90), 'VISIBILITE')
+        HUD.bar_noise = HUD.hud_bar(0.28, C(120, 200, 120), 'BRUIT')
         Text('MEMORIAE AMISSIO', position=(0.45, 0.47), scale=0.7, color=GOLD)
         HUD.txt_lvl = Text('', position=(0.45, 0.44), scale=0.7, color=CREAM)
         Text('Échap : menu', position=(0.45, -0.46), scale=0.7, color=GOLD_D)
-        HUD.txt_obj = Text('', position=(-0.86, 0.27), scale=0.85, color=AMBER)
+        HUD.txt_obj = Text('', position=(-0.86, 0.21), scale=0.85, color=AMBER)
+        HUD.txt_shadow = Text('', position=(-0.86, 0.17), scale=0.8, color=C(120, 170, 220))
         HUD.txt_msg = Text('', position=(0, -0.28), origin=(0, 0), scale=1.15, color=CREAM)
         HUD.txt_prompt = Text('', position=(0, -0.18), origin=(0, 0), scale=1.0, color=AMBER)
         Entity(parent=camera.ui, model='circle', scale=0.007, color=Color(1, 1, 1, 0.6))
@@ -80,6 +82,10 @@ class HUD:
         HUD.bar_hp.scale_x = 0.3 * clamp(P.hp / 100, 0, 1)
         HUD.bar_mana.scale_x = 0.3 * clamp(P.mana / 100, 0, 1)
         HUD.bar_vis.scale_x = 0.3 * clamp(P.vis / 1.25, 0.02, 1)
+        HUD.bar_noise.scale_x = 0.3 * clamp(P.noise, 0.01, 1)
+        HUD.bar_noise.color = Color(0.35 + 0.65 * P.noise, 0.8 - 0.55 * P.noise, 0.3 - 0.2 * P.noise, 1)
+        HUD.set_txt(HUD.txt_shadow, 'shadow',
+                    "DANS L'OMBRE : invisible" if (P.vis < 0.05 and not P.hidden) else '')
         if HUD.vision_ov.enabled != P.vision:
             HUD.vision_ov.enabled = P.vision
         for e in (HUD.hid_top, HUD.hid_bot, HUD.hid_tint):
@@ -105,9 +111,12 @@ class HUD:
             prompt = 'CACHÉ  -  [F] sortir de la cachette'
         else:
             for gd in guards:
-                if gd.state not in ('down', 'dead') and math.hypot(gd.x - P.x, gd.z - P.z) < 2.1 \
+                if gd.state not in ('down', 'dead') and math.hypot(gd.x - P.x, gd.z - P.z) < 3.6 \
                         and abs(gd.y - P.y) < 1.6:
-                    prompt = '[E] Étrangler (dans le dos)     [Clic gauche] Tuer'
+                    if gd.state == 'chase':
+                        prompt = '[Clic] Frapper     [G] Parer : juste avant son coup = riposte mortelle'
+                    elif math.hypot(gd.x - P.x, gd.z - P.z) < 2.1:
+                        prompt = '[E] Étrangler (dans le dos)     [Clic] Tuer en silence'
                     break
             if not prompt and Marin.nearest_hide(P.x, P.z) is not None:
                 prompt = '[F] Se cacher'

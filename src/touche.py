@@ -6,7 +6,7 @@ import math
 
 from map.sous_marin import Marin
 from module.personnage import P, G
-from module.combat_furtif import Steath
+from module.combat_furtif import Steath, Combat
 from pouvoir.blink import Blink
 from src.hud import HUD
 from src.ui import UI
@@ -56,7 +56,13 @@ class Touche:
         elif key == 'right mouse up':
             Blink.release_aim()
         elif key == 'left mouse down':
-            Steath.melee()
+            Combat.attack()
+        elif key == 'g':
+            if not P.hidden and P.mantle is None:
+                P.block = True
+                P.block_t = 0.0
+        elif key == 'g up':
+            P.block = False
         elif key == 'e':
             Steath.choke()
         elif key == 'f':
