@@ -30,44 +30,53 @@ class Overlay:
 
 class HUD:
     ov = None
+    root = None
     _last = {}
 
     @staticmethod
-    def hud_bar(y, col, label):
-        Text(label, position=(-0.86, y + 0.012), scale=0.7, color=CREAM)
-        Entity(parent=camera.ui, model='quad', color=GOLD, scale=(0.306, 0.02),
-               position=(-0.863, y - 0.01, 0.02), origin=(-0.5, 0))
-        Entity(parent=camera.ui, model='quad', color=Color(0, 0, 0, 0.75), scale=(0.3, 0.014),
-               position=(-0.86, y - 0.01, 0.01), origin=(-0.5, 0))
-        return Entity(parent=camera.ui, model='quad', color=col, scale=(0.3, 0.014),
-                      position=(-0.86, y - 0.01, 0), origin=(-0.5, 0))
+    def hud_bar(i, col, label):
+        """Jauge n°i du bloc en haut à gauche : libellé puis barre filigranée d'or."""
+        ytop = 0.455 - i * 0.058
+        Text(label, parent=HUD.root, position=(-0.855, ytop), scale=0.62, color=C(190, 170, 120))
+        Entity(parent=HUD.root, model='quad', color=GOLD_D, scale=(0.308, 0.019),
+               position=(-0.864, ytop - 0.0345, 0.02), origin=(-0.5, 0))
+        Entity(parent=HUD.root, model='quad', color=Color(0, 0.02, 0.03, 0.85), scale=(0.304, 0.015),
+               position=(-0.862, ytop - 0.0345, 0.01), origin=(-0.5, 0))
+        return Entity(parent=HUD.root, model='quad', color=col, scale=(0.30, 0.011),
+                      position=(-0.860, ytop - 0.0345, 0), origin=(-0.5, 0))
 
     @staticmethod
     def build():
-        HUD.bar_hp = HUD.hud_bar(0.46, C(190, 40, 40), 'VIE')
-        HUD.bar_mana = HUD.hud_bar(0.40, C(70, 150, 230), 'ESSENCE')
-        HUD.bar_vis = HUD.hud_bar(0.34, C(230, 190, 90), 'VISIBILITE')
-        HUD.bar_noise = HUD.hud_bar(0.28, C(120, 200, 120), 'BRUIT')
-        Text('MEMORIAE AMISSIO', position=(0.45, 0.47), scale=0.7, color=GOLD)
-        HUD.txt_lvl = Text('', position=(0.45, 0.44), scale=0.7, color=CREAM)
-        Text('Échap : menu', position=(0.45, -0.46), scale=0.7, color=GOLD_D)
-        HUD.txt_obj = Text('', position=(-0.86, 0.21), scale=0.85, color=AMBER)
-        HUD.txt_shadow = Text('', position=(-0.86, 0.17), scale=0.8, color=C(120, 170, 220))
-        HUD.txt_msg = Text('', position=(0, -0.28), origin=(0, 0), scale=1.15, color=CREAM)
-        HUD.txt_prompt = Text('', position=(0, -0.18), origin=(0, 0), scale=1.0, color=AMBER)
-        Entity(parent=camera.ui, model='circle', scale=0.007, color=Color(1, 1, 1, 0.6))
-        HUD.vision_ov = Entity(parent=camera.ui, model='quad', color=Color(0.1, 0.35, 0.6, 0.20),
+        HUD.root = Entity(parent=camera.ui)
+        # plaque du bloc de jauges : cadre doré + fond sombre translucide
+        Entity(parent=HUD.root, model='quad', color=Color(0.80, 0.65, 0.30, 0.55), scale=(0.372, 0.352),
+               position=(-0.881, 0.497, 0.08), origin=(-0.5, 0.5))
+        Entity(parent=HUD.root, model='quad', color=Color(0.0, 0.03, 0.04, 0.62), scale=(0.364, 0.344),
+               position=(-0.877, 0.493, 0.07), origin=(-0.5, 0.5))
+        HUD.bar_hp = HUD.hud_bar(0, C(200, 52, 48), 'VIE')
+        HUD.bar_mana = HUD.hud_bar(1, C(84, 164, 236), 'ESSENCE')
+        HUD.bar_vis = HUD.hud_bar(2, C(236, 196, 96), 'VISIBILITÉ')
+        HUD.bar_noise = HUD.hud_bar(3, C(120, 200, 120), 'BRUIT')
+        Text('MEMORIAE AMISSIO', parent=HUD.root, position=(0.40, 0.47), scale=0.75, color=GOLD)
+        HUD.txt_lvl = Text('', parent=HUD.root, position=(0.40, 0.44), scale=0.65, color=CREAM)
+        Text('Échap : menu', parent=HUD.root, position=(0.52, -0.465), scale=0.6, color=GOLD_D)
+        HUD.txt_obj = Text('', parent=HUD.root, position=(-0.855, 0.205), scale=0.75, color=AMBER)
+        HUD.txt_shadow = Text('', parent=HUD.root, position=(-0.855, 0.170), scale=0.7, color=C(120, 175, 225))
+        HUD.txt_msg = Text('', parent=HUD.root, position=(0, -0.28), origin=(0, 0), scale=1.15, color=CREAM)
+        HUD.txt_prompt = Text('', parent=HUD.root, position=(0, -0.18), origin=(0, 0), scale=1.0, color=AMBER)
+        Entity(parent=HUD.root, model='circle', scale=0.006, color=Color(1, 1, 1, 0.55))
+        HUD.vision_ov = Entity(parent=HUD.root, model='quad', color=Color(0.1, 0.35, 0.6, 0.20),
                                scale=(2.2, 1.2), z=0.5, enabled=False)
-        HUD.hurt_ov = Entity(parent=camera.ui, model='quad', color=Color(0.7, 0, 0, 0),
+        HUD.hurt_ov = Entity(parent=HUD.root, model='quad', color=Color(0.7, 0, 0, 0),
                              scale=(2.2, 1.2), z=0.4)
-        HUD.blink_ov = Entity(parent=camera.ui, model='quad', color=Color(0.4, 0.8, 1, 0),
+        HUD.blink_ov = Entity(parent=HUD.root, model='quad', color=Color(0.4, 0.8, 1, 0),
                               scale=(2.2, 1.2), z=0.4)
         # cachette : on voit par une fente
-        HUD.hid_top = Entity(parent=camera.ui, model='quad', color=Color(0, 0, 0, 0.92),
+        HUD.hid_top = Entity(parent=HUD.root, model='quad', color=Color(0, 0, 0, 0.92),
                              scale=(2.4, 0.42), y=0.3, z=0.3, enabled=False)
-        HUD.hid_bot = Entity(parent=camera.ui, model='quad', color=Color(0, 0, 0, 0.92),
+        HUD.hid_bot = Entity(parent=HUD.root, model='quad', color=Color(0, 0, 0, 0.92),
                              scale=(2.4, 0.42), y=-0.3, z=0.3, enabled=False)
-        HUD.hid_tint = Entity(parent=camera.ui, model='quad', color=Color(0, 0, 0, 0.35),
+        HUD.hid_tint = Entity(parent=HUD.root, model='quad', color=Color(0, 0, 0, 0.35),
                               scale=(2.4, 1.3), z=0.35, enabled=False)
         HUD.ov = Overlay()
 

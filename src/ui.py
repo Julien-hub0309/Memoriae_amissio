@@ -4,7 +4,7 @@
 from ursina import *
 import math, os, sys
 
-from map.sous_marin import Color, C, GOLD, GOLD_D, CREAM, Marin, LEVELS, floor_h
+from map.sous_marin import Color, C, GOLD, GOLD_D, CREAM, Marin, LEVELS, floor_h, Rendu, DYN, light_at
 from module.personnage import P, G
 from module.garde import guards, Guard
 from pouvoir.blink import Blink
@@ -38,18 +38,24 @@ class UI:
 
     # ------------------------------------------------------------------ menus
     @staticmethod
-    def make_menu(title, items, sub=''):
+    def make_menu(title, items, sub='', dim=0.30):
         m = Entity(parent=camera.ui, enabled=False, z=-3)
-        Entity(parent=m, model='quad', color=Color(0.02, 0.05, 0.06, 0.97), scale=(2.4, 1.3))
-        Entity(parent=m, model='quad', color=GOLD, scale=(0.84, 0.86), y=-0.02, z=-0.01)
-        Entity(parent=m, model='quad', color=C(10, 34, 38), scale=(0.82, 0.84), y=-0.02, z=-0.02)
-        Text(title, parent=m, position=(0, 0.33, -0.05), origin=(0, 0), scale=1.7, color=GOLD)
+        Entity(parent=m, model='quad', color=Color(0.0, 0.02, 0.03, dim), scale=(2.4, 1.3))
+        ph = 0.30 + len(items) * 0.09                       # hauteur du panneau selon le nombre de boutons
+        py = 0.42 - ph / 2
+        Entity(parent=m, model='quad', color=Color(0.80, 0.65, 0.30, 0.90), scale=(0.86, ph + 0.02), y=py, z=-0.01)
+        Entity(parent=m, model='quad', color=Color(0.01, 0.07, 0.09, 0.93), scale=(0.84, ph), y=py, z=-0.02)
+        Entity(parent=m, model='quad', color=Color(0.80, 0.65, 0.30, 0.55), scale=(0.76, 0.004), y=0.295, z=-0.04)
+        Entity(parent=m, model='quad', color=Color(0.80, 0.65, 0.30, 0.55), scale=(0.76, 0.004), y=0.215, z=-0.04)
+        Entity(parent=m, model='quad', color=Color(0.80, 0.65, 0.30, 0.9), scale=0.016, rotation_z=45, y=0.255, x=-0.40, z=-0.05)
+        Entity(parent=m, model='quad', color=Color(0.80, 0.65, 0.30, 0.9), scale=0.016, rotation_z=45, y=0.255, x=0.40, z=-0.05)
+        Text(title, parent=m, position=(0, 0.345, -0.05), origin=(0, 0), scale=1.55, color=GOLD)
         if sub:
-            Text(sub, parent=m, position=(0, 0.26, -0.05), origin=(0, 0), scale=0.9, color=CREAM)
+            Text(sub, parent=m, position=(0, 0.255, -0.05), origin=(0, 0), scale=0.85, color=CREAM)
         btns = []
         for i, (label, fn) in enumerate(items):
-            b = Button(parent=m, text=label, scale=(0.62, 0.065), position=(0, 0.14 - i * 0.09, -0.05),
-                       color=C(30, 72, 76), highlight_color=C(205, 165, 78),
+            b = Button(parent=m, text=label, scale=(0.62, 0.065), position=(0, 0.13 - i * 0.09, -0.05),
+                       color=C(30, 78, 84), highlight_color=C(205, 165, 78),
                        pressed_color=GOLD_D, text_color=CREAM)
             b.on_click = fn
             btns.append(b)
@@ -145,24 +151,59 @@ class UI:
         UI.main_m, _ = UI.make_menu('MEMORIAE AMISSIO',
                                     [('Jouer (niveau I)', UI.start_game), ('Choisir un niveau', UI.show_levels),
                                      ('Options', UI.open_options), ('Quitter', application.quit)],
-                                    'Le dernier sage')
+                                    'Le dernier sage', dim=0.18)
         UI.lvl_m, _ = UI.make_menu('NIVEAUX',
                                    [(lv['name'], (lambda i=i: UI.start_game(i))) for i, lv in enumerate(LEVELS)]
-                                   + [('Retour', UI.back_main)])
+                                   + [('Retour', UI.back_main)], dim=0.18)
         UI.pause_m, _ = UI.make_menu('PAUSE',
                                      [('Reprendre', UI.resume), ('Options', UI.open_options),
                                       ('Recommencer le niveau', UI.retry_level),
-                                      ('Quitter', application.quit)])
+                                      ('Quitter', application.quit)], dim=0.55)
         UI.opt_m, UI.opt_b = UI.make_menu("OPTIONS D'AFFICHAGE",
                                           [('', UI.toggle_full), ('', UI.cycle_fov),
                                            ('', UI.cycle_sens), ('', UI.toggle_fps),
-                                           ('Retour', UI.close_options)])
+                                           ('Retour', UI.close_options)], dim=0.35)
         UI.refresh_opts()
+        UI.load_menu_scene()
         UI.show_menu(UI.main_m, 'menu')
+
+    # ------------------------------------------------------------ scène de fond des menus
+    @staticmethod
+    def load_menu_scene():
+        """Le niveau I (sans gardes) sert de décor vivant derrière les menus."""
+        guards.clear()
+        Marin.load(0)
+        UI.menu_loaded = True
+
+    @staticmethod
+    def menu_bg():
+        return G.state in ('menu', 'levels') or (G.state == 'options' and UI._opt_from[0] == 'menu')
+
+    @staticmethod
+    def menu_camera(t):
+        """Travelling lent autour de la pyramide de grues."""
+        cx, cz = 60.0, 16.0
+        a = t * 0.11
+        rad = 9.5 + 1.2 * math.sin(t * 0.07)
+        x, z = cx + math.cos(a) * rad, cz + math.sin(a) * rad
+        y = 4.6 + 0.5 * math.sin(t * 0.13)
+        yaw = math.degrees(math.atan2(cx - x, cz - z))
+        pitch = math.degrees(math.atan2(y - 2.4, rad))
+        P.cam_pivot.position = (x, y, z)
+        P.cam_pivot.rotation_y = yaw
+        camera.rotation_x = pitch
+        camera.fov = 78
 
     # ------------------------------------------------------------ niveaux
     @staticmethod
     def start_game(level=0):
+        UI.hide_menus()
+        HUD.ov.show("CHARGEMENT", "Novus Orbis émerge des profondeurs...", "")
+        G.state = 'loading'
+        try:
+            application.base.graphicsEngine.renderFrame()      # affiche l'écran avant la construction
+        except Exception:
+            pass
         UI.load_level(level)
 
     @staticmethod
@@ -180,6 +221,8 @@ class UI:
         Guard.spawn_all()
         P.reset_level(retry)
         UI.hide_menus()
+        if Bras.R is not None:
+            Bras.R.enabled = Bras.L.enabled = True
         if retry:
             HUD.ov.hide()
             G.state = 'play'
@@ -335,6 +378,16 @@ class UI:
         dt = min(time.dt, 0.05)
         G.t += dt
         Marin.animate(dt, G.t)
+        bg = UI.menu_bg()
+        if HUD.root.enabled != (G.state == 'play'):
+            HUD.root.enabled = (G.state == 'play')
+        if bg:
+            if Bras.R.enabled:
+                Bras.R.enabled = Bras.L.enabled = False
+            UI.menu_camera(G.t)
+        Rendu.update(G.t, vm_light=(0.7 if bg else min(1.0, 0.18 + light_at(P.x, P.z) * 0.9)), hurt=G.hurt,
+                     vis_lights=Marin.vis_lights(),
+                     guard_lights=[(l[0], 1.4, l[1], l[2], (1.0, 0.72, 0.38), 1.25) for l in DYN])
         if G.state != 'play':
             return
         UI.player_update(dt)

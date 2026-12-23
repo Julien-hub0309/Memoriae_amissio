@@ -11,7 +11,7 @@
 from ursina import *
 import math
 
-from map.sous_marin import (Color, C, GOLD, AMBER, INK, CS, Marin, rnd, DYN,
+from map.sous_marin import (Color, C, GOLD, GOLD_D, AMBER, INK, CS, Marin, rnd, DYN, Rendu, MAT, MC,
                             los, bfs_next, cell_of, turn, floor_h)
 from module.personnage import P, G
 
@@ -43,15 +43,39 @@ class Guard:
         s.stun = 0.0; s.phase = 0; s.pt = 0.0; s.cool = 0.4     # combat : 0 repos, 1 préparation, 2 récupération
         s.key = None; s.nxt = None; s.noticed = False
         s.t = rnd.uniform(0, 6)
-        # visuel : garde masqué laiton, lanterne ambrée
+        # visuel : scaphandrier du Baron (casque de laiton, manteau, lanterne). Le corps est fusionné
+        # en un seul mesh ; les matériaux sont encodés dans la couleur des sommets (voir MC).
         s.root = Entity(parent=Marin.root, position=(s.x, s.y, s.z), rotation_y=s.yaw)
-        Entity(parent=s.root, model='cube', color=C(24, 28, 34), scale=(0.6, 0.8, 0.34), y=0.4)
-        Entity(parent=s.root, model='cube', color=C(36, 46, 60), scale=(0.78, 0.95, 0.42), y=1.2)
-        Entity(parent=s.root, model='sphere', color=GOLD, scale=0.42, y=1.85)
-        Entity(parent=s.root, model='cube', color=INK, scale=(0.3, 0.07, 0.05), position=(0, 1.88, 0.2))
-        s.lantern = Entity(parent=s.root, model='sphere', color=AMBER, scale=0.15, position=(0.3, 1.1, 0.28))
-        s.blade = Entity(parent=s.root, model='cube', color=C(190, 200, 212), scale=(0.05, 0.05, 0.75),
-                         position=(-0.35, 1.15, 0.45))
+        body = Entity(parent=s.root)
+        CL, BR, GD, ST = MAT['cloth'], MAT['brass'], MAT['gold'], MAT['steel']
+
+        def bp(model, x, y, z, sx, sy, sz, col, mat, **kw):
+            Entity(parent=body, model=model, position=(x, y, z), scale=(sx, sy, sz), color=MC(col, mat), **kw)
+        for sx_ in (-0.15, 0.15):
+            bp('cube', sx_, 0.40, 0, 0.24, 0.80, 0.28, C(26, 30, 38), CL)                 # jambes
+            bp('cube', sx_, 0.09, 0.05, 0.27, 0.18, 0.38, C(160, 118, 52), BR)            # bottes
+            bp('cube', sx_ * 3.2, 1.18, 0, 0.17, 0.62, 0.20, C(40, 56, 72), CL)           # bras
+            bp('sphere', sx_ * 3.3, 0.84, 0.06, 0.17, 0.17, 0.17, C(34, 26, 22), CL)      # gants
+            bp('cube', sx_ * 3.2, 1.52, 0, 0.31, 0.15, 0.36, GOLD_D, GD)                  # épaulières
+        bp('cube', 0, 0.80, 0, 0.80, 0.44, 0.52, C(38, 52, 68), CL)                       # pan du manteau
+        bp('cube', 0, 1.22, 0, 0.74, 0.60, 0.42, C(46, 62, 80), CL)                       # torse
+        bp('cube', 0, 1.0, 0, 0.82, 0.08, 0.48, GOLD, GD)                                 # ceinture
+        bp('cube', 0, 1.30, 0.21, 0.52, 0.38, 0.06, C(192, 150, 70), BR)                  # plastron
+        bp('cube', 0, 1.56, 0, 0.44, 0.10, 0.36, GOLD_D, GD)                              # col
+        bp('sphere', 0, 1.86, 0, 0.52, 0.52, 0.52, C(190, 150, 70), BR)                   # casque
+        bp('cube', 0, 1.88, 0.17, 0.54, 0.12, 0.16, C(30, 34, 38), ST)                    # visière
+        bp('cube', 0, 2.14, 0, 0.12, 0.08, 0.12, GOLD, GD)
+        bp('cube', 0, 1.28, -0.30, 0.34, 0.52, 0.20, C(170, 128, 58), BR)                 # bouteille dorsale
+        bp('cube', 0.13, 1.66, -0.28, 0.05, 0.46, 0.05, C(26, 30, 34), ST, rotation_z=-12)  # tuyau
+        body.combine()
+        Rendu.lit(body)
+        s.eyes = [Entity(parent=s.root, model='sphere', color=AMBER, scale=0.075,
+                         position=(ex, 1.89, 0.265)) for ex in (-0.11, 0.11)]
+        s.lantern = Entity(parent=s.root, model='sphere', color=AMBER, scale=0.15, position=(0.32, 1.0, 0.3))
+        s.lglow = Rendu.glow(s.root, 0.32, 1.0, 0.3, 1.1, (1.0, 0.72, 0.38), 0.35)
+        s.blade = Entity(parent=s.root, model='cube', color=C(190, 200, 212), scale=(0.05, 0.05, 0.8),
+                         position=(-0.52, 1.05, 0.5))
+        Rendu.lit(s.blade, MAT['steel'])
         s.lamp = [s.x, s.z, 3.2]            # lanterne : lumière mobile (te rend visible de près)
         DYN.append(s.lamp)
         s.icon = Entity(parent=s.root, model='circle', y=2.5, scale=0.3, billboard=True, enabled=False)
@@ -244,6 +268,10 @@ class Guard:
         else:
             s.lantern.color = AMBER; s.lantern.scale = 0.15
             s.blade.rotation_x = 0 if s.phase == 0 else 25
+        for e in s.eyes:
+            e.color = s.lantern.color
+        c_ = s.lantern.color
+        s.lglow.color = Color(c_[0], c_[1], c_[2], 0.35)
         if s.aware > 0.05 or s.state == 'chase':         # icône de détection
             s.icon.enabled = True
             a = 1.0 if s.state == 'chase' else s.aware

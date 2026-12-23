@@ -7,7 +7,7 @@
 from ursina import *
 import math, random
 
-from map.sous_marin import (Marin, CS, C, Color, GOLD, blocked, ground_at,
+from map.sous_marin import (Marin, CS, C, Color, GOLD, Rendu, blocked, ground_at,
                             light_at, floor_h, ledge_ahead)
 
 
@@ -231,44 +231,67 @@ class Bras:
 
     @staticmethod
     def build():
-        SLEEVE, SKIN, STEEL = C(30, 48, 58), C(196, 152, 122), C(206, 215, 226)
-        LEATHER = C(40, 28, 22)
-        parts = []
+        from ursina.shaders import unlit_shader
+        SLEEVE, SKIN, STEEL = C(34, 58, 70), C(200, 156, 124), C(214, 222, 232)
+        LEATHER, DARK = C(52, 36, 28), C(30, 22, 18)
+        parts, fx = [], []
 
-        def ent(**kw):
+        def ent(lit=True, **kw):
             e = Entity(**kw)
-            parts.append(e)
+            (parts if lit else fx).append(e)
+            if lit:
+                Rendu.arm_lit(e)
+            else:
+                e.shader = unlit_shader
             return e
 
         # --- bras droit + épée ---
         Bras.R = Entity(parent=camera, position=(0.30, -0.30, 0.55))
-        ent(parent=Bras.R, model='cube', color=SLEEVE, scale=(0.10, 0.10, 0.36), position=(0.04, -0.06, -0.14))
-        ent(parent=Bras.R, model='cube', color=GOLD, scale=(0.105, 0.105, 0.025), position=(0.03, -0.045, 0.03))
-        ent(parent=Bras.R, model='cube', color=SKIN, scale=(0.085, 0.085, 0.10), position=(0.02, -0.02, 0.07))
+        ent(parent=Bras.R, model='cube', color=SLEEVE, scale=(0.115, 0.115, 0.42), position=(0.05, -0.07, -0.17))
+        ent(parent=Bras.R, model='cube', color=C(24, 42, 52), scale=(0.12, 0.05, 0.40), position=(0.05, -0.115, -0.17))
+        ent(parent=Bras.R, model='cube', color=GOLD, scale=(0.13, 0.13, 0.028), position=(0.04, -0.055, 0.045))
+        ent(parent=Bras.R, model='cube', color=LEATHER, scale=(0.095, 0.08, 0.095), position=(0.02, -0.02, 0.10))
+        for i in range(4):                                                         # doigts refermés sur la garde
+            ent(parent=Bras.R, model='cube', color=DARK, scale=(0.020, 0.024, 0.065),
+                position=(-0.012 + i * 0.022, 0.026, 0.115))
+        ent(parent=Bras.R, model='cube', color=DARK, scale=(0.028, 0.026, 0.055), position=(-0.04, -0.015, 0.09))
         Bras.S = Entity(parent=Bras.R, position=(0.02, 0.0, 0.09), rotation_x=55)
-        ent(parent=Bras.S, model='cube', color=LEATHER, scale=(0.032, 0.15, 0.032), y=-0.01)
-        ent(parent=Bras.S, model='sphere', color=GOLD, scale=0.045, y=-0.10)
-        ent(parent=Bras.S, model='cube', color=GOLD, scale=(0.19, 0.024, 0.036), y=0.07)
-        ent(parent=Bras.S, model='cube', color=STEEL, scale=(0.026, 0.66, 0.008), y=0.41)
-        ent(parent=Bras.S, model='cube', color=C(120, 130, 142), scale=(0.008, 0.60, 0.010), y=0.40)
+        ent(parent=Bras.S, model='cube', color=LEATHER, scale=(0.034, 0.16, 0.034), y=-0.01)
+        for yy in (-0.05, 0.0, 0.05):
+            ent(parent=Bras.S, model='cube', color=GOLD, scale=(0.038, 0.008, 0.038), y=yy)
+        ent(parent=Bras.S, model='sphere', color=GOLD, scale=0.05, y=-0.105)
+        ent(parent=Bras.S, model='cube', color=GOLD, scale=(0.05, 0.03, 0.05), y=0.075)
+        for sx_ in (-1, 1):                                                        # quillons recourbés
+            ent(parent=Bras.S, model='cube', color=GOLD, scale=(0.085, 0.022, 0.028),
+                position=(sx_ * 0.062, 0.082 + 0.01, 0), rotation_z=sx_ * -14)
+        ent(parent=Bras.S, model='cube', color=STEEL, scale=(0.034, 0.64, 0.008), y=0.42)
+        ent(parent=Bras.S, model='cube', color=C(128, 140, 152), scale=(0.010, 0.56, 0.010), y=0.40)
+        ent(parent=Bras.S, model='cube', color=STEEL, scale=(0.024, 0.024, 0.008), y=0.745, rotation_z=45)
         # --- bras gauche + tatouage ---
         Bras.L = Entity(parent=camera, position=(-0.30, -0.30, 0.55))
-        ent(parent=Bras.L, model='cube', color=SLEEVE, scale=(0.10, 0.10, 0.36), position=(-0.04, -0.06, -0.14))
-        ent(parent=Bras.L, model='cube', color=GOLD, scale=(0.105, 0.105, 0.025), position=(-0.03, -0.045, 0.03))
-        ent(parent=Bras.L, model='cube', color=SKIN, scale=(0.095, 0.035, 0.11), position=(-0.02, 0.0, 0.08))
-        ent(parent=Bras.L, model='cube', color=SKIN, scale=(0.09, 0.022, 0.05), position=(-0.02, -0.004, 0.14))
+        ent(parent=Bras.L, model='cube', color=SLEEVE, scale=(0.115, 0.115, 0.42), position=(-0.05, -0.07, -0.17))
+        ent(parent=Bras.L, model='cube', color=C(24, 42, 52), scale=(0.12, 0.05, 0.40), position=(-0.05, -0.115, -0.17))
+        ent(parent=Bras.L, model='cube', color=GOLD, scale=(0.13, 0.13, 0.028), position=(-0.04, -0.055, 0.045))
+        ent(parent=Bras.L, model='cube', color=SKIN, scale=(0.10, 0.038, 0.115), position=(-0.02, 0.0, 0.10))
+        for i in range(4):
+            ent(parent=Bras.L, model='cube', color=SKIN, scale=(0.020, 0.020, 0.07),
+                position=(-0.052 + i * 0.024, -0.004, 0.19))
+        ent(parent=Bras.L, model='cube', color=SKIN, scale=(0.03, 0.026, 0.06), position=(0.036, -0.004, 0.11),
+            rotation_y=25)
         Bras.tat = []
-        ring = ent(parent=Bras.L, model='circle', color=C(80, 220, 255), scale=0.078, rotation_x=90,
-                   position=(-0.02, 0.0215, 0.085), double_sided=True)
-        ent(parent=Bras.L, model='circle', color=SKIN, scale=0.058, rotation_x=90,
-            position=(-0.02, 0.0225, 0.085), double_sided=True)
-        Bras.tat.append(ring)
-        for ang in (0, 60, 120):                                  # runes du sage
-            Bras.tat.append(ent(parent=Bras.L, model='cube', color=C(80, 220, 255), scale=(0.006, 0.002, 0.05),
-                                position=(-0.02, 0.0238, 0.085), rotation_y=ang))
-        Bras.tat.append(ent(parent=Bras.L, model='circle', color=C(80, 220, 255), scale=0.014, rotation_x=90,
-                            position=(-0.02, 0.0245, 0.085), double_sided=True))
-        for i, e in enumerate(parts):                             # toujours devant le décor, dans l'ordre
+        c0 = (-0.02, 0.0215, 0.10)
+        Bras.tat.append(ent(False, parent=Bras.L, model='circle', color=C(80, 220, 255), scale=0.082, rotation_x=90,
+                            position=c0, double_sided=True))
+        ent(False, parent=Bras.L, model='circle', color=SKIN, scale=0.062, rotation_x=90,
+            position=(c0[0], 0.0225, c0[2]), double_sided=True)
+        for ang in (0, 60, 120):                                                   # runes du sage
+            Bras.tat.append(ent(False, parent=Bras.L, model='cube', color=C(80, 220, 255), scale=(0.006, 0.002, 0.056),
+                                position=(c0[0], 0.0238, c0[2]), rotation_y=ang))
+        Bras.tat.append(ent(False, parent=Bras.L, model='circle', color=C(80, 220, 255), scale=0.016,
+                            rotation_x=90, position=(c0[0], 0.0246, c0[2]), double_sided=True))
+        Bras.halo = Rendu.glow(Bras.L, c0[0], 0.04, c0[2], 0.30, (0.3, 0.85, 1.0), 0.0)
+        fx.append(Bras.halo)
+        for i, e in enumerate(parts + fx):                                         # toujours devant, dans l'ordre
             e.setBin('fixed', 60 + i)
             e.setDepthTest(False)
             e.setDepthWrite(False)
@@ -342,3 +365,5 @@ class Bras:
             col = Color(0.25 * glow, 0.88 * glow, 1.0 * glow, 1)      # cyan : clignement
         for e in Bras.tat:
             e.color = col
+        Bras.halo.color = Color(col[0], col[1], col[2], 0.10 + 0.45 * glow)
+        scene.set_shader_input('vm_tint', Vec3(0.95, 0.7, 0.3) if P.vision else Vec3(0.3, 0.85, 1.0))

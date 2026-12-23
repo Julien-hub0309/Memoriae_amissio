@@ -15,9 +15,11 @@ from ursina import *
 import math, random
 from collections import deque
 try:
-    from panda3d.core import TransparencyAttrib
+    from panda3d.core import (TransparencyAttrib, PTA_LVecBase4f, LVecBase4f, LVecBase3f,
+                              ColorBlendAttrib, OmniBoundingVolume)
 except Exception:
-    TransparencyAttrib = None
+    TransparencyAttrib = PTA_LVecBase4f = LVecBase4f = LVecBase3f = None
+    ColorBlendAttrib = OmniBoundingVolume = None
 
 try:
     from ursina.color import Color
@@ -245,9 +247,12 @@ def _level3():
 
 LEVELS = [_level1(), _level2(), _level3()]
 THEMES = {
-    'docks':  dict(wall=(22, 58, 72), tier=(30, 52, 60), floor=((14, 26, 30), (120, 126, 112))),
-    'opera':  dict(wall=(84, 26, 40), tier=(70, 34, 40), floor=((24, 16, 18), (160, 130, 96))),
-    'palais': dict(wall=(20, 62, 66), tier=(26, 56, 60), floor=((14, 26, 28), (150, 138, 112))),
+    'docks':  dict(wall=(36, 92, 108), tier=(48, 84, 96), floor=((14, 26, 30), (120, 126, 112)),
+                   fog=(7, 30, 38), density=0.026, amb=(92, 138, 152), caust=1.0, lamp=(1.0, 0.78, 0.50)),
+    'opera':  dict(wall=(118, 42, 58), tier=(104, 54, 60), floor=((24, 16, 18), (160, 130, 96)),
+                   fog=(34, 12, 20), density=0.024, amb=(130, 84, 92), caust=0.45, lamp=(1.0, 0.62, 0.38)),
+    'palais': dict(wall=(34, 96, 100), tier=(44, 88, 94), floor=((14, 26, 28), (150, 138, 112)),
+                   fog=(6, 32, 40), density=0.024, amb=(90, 140, 154), caust=0.9, lamp=(1.0, 0.76, 0.46)),
 }
 
 # ----------------------------------------------------------------------------
@@ -458,12 +463,576 @@ def ledge_ahead(x, z, y, fx, fz):
     return None
 
 
-def make_lamp(x, z, rad, y=2.7, fy=0.0):
+
+# ----------------------------------------------------------------------------
+# RENDU : éclairage par lampes (les MÊMES rayons que la furtivité), brouillard sous-marin,
+# matériaux procéduraux Art déco, caustiques, particules, post-traitement.
+# Tout est calculé par shaders : aucune texture externe, très peu d'entités.
+# NB : Ursina utilise un repère Y vertical (y-up) : dans les shaders, y = HAUTEUR, x/z = plan du sol.
+# ----------------------------------------------------------------------------
+MAT = dict(wall=0, gold=1, wood=2, marble=3, velvet=4, steel=5, cloth=6, brass=8, column=9,
+           floor=10, ceil=11, stone=12, books=14)
+N_LAMP = 48          # 0..35 fixes | 36..41 souvenirs/sortie | 42..47 lanternes des gardes
+SLOT_VIS, SLOT_GUARD = 36, 42
+
+WORLD_VERT = """#version 130
+uniform mat4 p3d_ModelViewProjectionMatrix;
+uniform mat4 p3d_ModelMatrix;
+in vec4 p3d_Vertex;
+in vec4 p3d_Color;
+out vec3 wpos;
+out vec4 vcol;
+void main() {
+    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+    wpos = (p3d_ModelMatrix * p3d_Vertex).xyz;
+    vcol = p3d_Color;
+}
+"""
+
+WORLD_FRAG = """#version 130
+uniform mat4 p3d_ViewMatrixInverse;
+uniform vec4 p3d_ColorScale;
+uniform vec4 lamp_pos[48];
+uniform vec4 lamp_col[48];
+uniform float time;
+uniform vec4 amb_col;
+uniform vec4 fog_col;
+uniform float caust_amt;
+uniform float wall_h;
+uniform float matid;
+uniform vec3 floor_a;
+uniform vec3 floor_b;
+in vec3 wpos;
+in vec4 vcol;
+out vec4 fragColor;
+
+float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float vnoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+               mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm(vec2 p) {
+    float v = 0.0, a = 0.5;
+    for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = p * 2.03 + vec2(17.1, 9.7); a *= 0.5; }
+    return v;
+}
+float caustic(vec2 p, float t) {
+    vec2 q = p;
+    float c = 0.0;
+    for (int i = 0; i < 3; i++) {
+        q += vec2(sin(q.y * 1.3 + t * 0.7 + float(i)), cos(q.x * 1.1 - t * 0.55 + float(i) * 1.7)) * 0.65;
+        c += abs(sin(q.x * 2.7) + sin(q.y * 3.1));
+    }
+    return pow(clamp(1.0 - c / 4.2, 0.0, 1.0), 2.5);
+}
+
+void main() {
+    vec3 cam = p3d_ViewMatrixInverse[3].xyz;
+    vec3 N = normalize(cross(dFdx(wpos), dFdy(wpos)));
+    vec3 V = cam - wpos;
+    float dist = length(V);
+    V /= max(dist, 1e-4);
+    if (dot(N, V) < 0.0) N = -N;
+
+    ivec3 c8 = ivec3(floor(vcol.rgb * 255.0 + 0.5));
+    int mat = (matid >= 0.0) ? int(matid + 0.5) : ((c8.g & 3) | ((c8.b & 3) << 2));
+    vec3 albedo = vcol.rgb * p3d_ColorScale.rgb;
+
+    bool vert = abs(N.y) < 0.5;
+    float u = (abs(N.x) > abs(N.z)) ? wpos.z : wpos.x;     // coordonnée le long d'un mur
+    float h = wpos.y;
+    float spec = 0.12, shin = 14.0, ao = 1.0, sheen = 0.0, rimk = 0.0;
+    vec3 emis = vec3(0.0);
+
+    if (mat == 0) {                                         // MUR : panneaux, cannelures, salpêtre
+        if (vert) {
+            float flute = 0.93 + 0.07 * sin(u * 15.0);
+            float pu = fract(u * 0.5);
+            float pan = smoothstep(0.05, 0.09, pu) * (1.0 - smoothstep(0.91, 0.95, pu));
+            pan *= smoothstep(1.75, 1.85, h) * (1.0 - smoothstep(wall_h - 1.15, wall_h - 1.05, h));
+            albedo *= mix(0.78, 1.04, pan) * flute;
+            float dado = 1.0 - smoothstep(1.2, 1.3, h);
+            albedo = mix(albedo, albedo * vec3(0.55, 0.62, 0.62), dado);
+            float damp = (1.0 - smoothstep(0.0, 2.4, h)) * fbm(vec2(u * 1.3, h * 0.9));
+            albedo = mix(albedo, albedo * vec3(0.45, 0.72, 0.6), damp * 0.9);
+            ao = mix(0.5, 1.0, smoothstep(0.0, 1.5, h)) * mix(0.6, 1.0, 1.0 - smoothstep(wall_h - 1.3, wall_h, h));
+        } else {
+            albedo *= 0.82 + 0.25 * fbm(wpos.xz * 1.7);
+        }
+        spec = 0.10; shin = 10.0;
+    } else if (mat == 1) {                                  // OR : métal brillant
+        albedo *= 0.95 + 0.18 * vnoise(wpos.xz * 9.0 + wpos.yy * 6.0);
+        spec = 0.8; shin = 42.0; rimk = 0.18;
+    } else if (mat == 2) {                                  // BOIS (caisses)
+        float board = fract(h * 2.6);
+        float grain = vnoise(vec2(u * 3.0 + floor(h * 2.6) * 7.3, h * 26.0));
+        albedo *= 0.78 + 0.32 * grain;
+        albedo *= mix(0.55, 1.0, smoothstep(0.0, 0.07, board) * (1.0 - smoothstep(0.93, 1.0, board)));
+        if (!vert) albedo *= 0.8 + 0.3 * vnoise(wpos.xz * 14.0);
+        spec = 0.12; shin = 12.0;
+    } else if (mat == 3) {                                  // MARBRE (gradins)
+        float vein = abs(sin((wpos.x * 0.9 + wpos.z * 0.5 + fbm(wpos.xz * 0.9) * 5.0) * 2.4));
+        albedo *= 0.8 + 0.3 * fbm(wpos.xz * 1.4);
+        albedo = mix(albedo, albedo * 1.5 + 0.06, (1.0 - smoothstep(0.0, 0.12, vein)) * 0.6);
+        spec = 0.9; shin = 55.0;
+    } else if (mat == 4) {                                  // VELOURS (rideaux)
+        float fold = 0.78 + 0.22 * sin(u * 22.0 + sin(h * 3.0) * 0.6);
+        albedo *= fold;
+        sheen = 0.9; spec = 0.05; shin = 6.0;
+    } else if (mat == 5) {                                  // ACIER brossé (casiers)
+        float brush = vnoise(vec2(u * 60.0, h * 2.5));
+        albedo *= 0.8 + 0.3 * brush;
+        float vents = step(0.5, fract(h * 9.0)) * step(1.25, h) * step(h, 1.8) * float(vert);
+        albedo *= 1.0 - vents * 0.5;
+        spec = 1.0; shin = 30.0; rimk = 0.15;
+    } else if (mat == 6) {                                  // TISSU (manteaux)
+        albedo *= 0.85 + 0.3 * vnoise(wpos.xz * 30.0 + wpos.yy * 20.0);
+        spec = 0.08; shin = 8.0; sheen = 0.25;
+    } else if (mat == 8) {                                  // LAITON poli (casques)
+        albedo *= 1.0;
+        spec = 0.9; shin = 60.0; rimk = 0.25;
+    } else if (mat == 9) {                                  // COLONNE cannelée
+        float fl = 0.78 + 0.22 * sin((wpos.x + wpos.z) * 17.0 + wpos.x * 3.0);
+        albedo *= fl * (0.9 + 0.15 * fbm(wpos.xz * 2.0 + h * 0.5));
+        spec = 0.7; shin = 40.0;
+    } else if (mat == 10) {                                 // SOL : marbre damier + filets d'or
+        vec2 p = wpos.xz;
+        vec2 q = floor(p + 1.0);
+        float chk = mod(q.x + q.y, 2.0);
+        vec2 tl = fract((p + 1.0) * 0.5);
+        float edge = min(min(tl.x, 1.0 - tl.x), min(tl.y, 1.0 - tl.y));
+        float line = 1.0 - smoothstep(0.0, 0.03, edge);
+        float vein = abs(sin((p.x * 0.8 + p.y * 0.45 + fbm(p * 0.8) * 5.0) * 2.2));
+        vec3 base = mix(floor_a, floor_b, chk);
+        base *= 0.8 + 0.4 * fbm(p * 1.1);
+        base = mix(base, base * 1.45 + 0.05, (1.0 - smoothstep(0.0, 0.1, vein)) * 0.5);
+        albedo = mix(base, vec3(0.8, 0.62, 0.28), line);
+        spec = mix(0.5, 1.2, line); shin = 64.0;
+    } else if (mat == 11) {                                 // PLAFOND à caissons
+        vec2 c = fract(wpos.xz * 0.25);
+        float coffer = smoothstep(0.08, 0.14, c.x) * (1.0 - smoothstep(0.86, 0.92, c.x)) *
+                       smoothstep(0.08, 0.14, c.y) * (1.0 - smoothstep(0.86, 0.92, c.y));
+        albedo *= mix(0.55, 1.0, coffer);
+        spec = 0.05; shin = 8.0;
+    } else if (mat == 12) {                                 // PIERRE sombre (plinthes)
+        albedo *= 0.8 + 0.4 * fbm(wpos.xz * 3.0 + h);
+        spec = 0.3; shin = 20.0;
+    } else if (mat == 14) {                                 // BIBLIOTHÈQUE : rayonnages et reliures
+        if (vert) {
+            float row = floor(h * 3.2);
+            float uo = u * 7.0 + hash21(vec2(row, 3.7)) * 9.0;
+            float col_id = floor(uo);
+            float ink = hash21(vec2(col_id, row));
+            vec3 book = vec3(0.30) + 0.5 * vec3(hash21(vec2(ink, row)), hash21(vec2(row, ink * 3.1)), hash21(vec2(ink * 5.3, 1.7)));
+            book = mix(book, vec3(0.5, 0.18, 0.14), step(0.82, ink)) * vec3(1.0, 0.82, 0.66);
+            float top = fract(h * 3.2);
+            float bh = 0.78 + 0.2 * hash21(vec2(col_id, row + 9.0));
+            float shelf = step(top, bh) * smoothstep(0.0, 0.07, top);
+            float spine = smoothstep(0.0, 0.10, fract(uo)) * (1.0 - smoothstep(0.90, 1.0, fract(uo)));
+            float gilt = step(0.46, top) * step(top, 0.52) * step(0.5, hash21(vec2(col_id, row)));
+            albedo = mix(albedo * 0.55, book, shelf * spine);
+            albedo = mix(albedo, vec3(0.9, 0.7, 0.3), gilt * shelf * spine * 0.8);
+            ao = mix(0.5, 1.0, shelf * spine);
+        }
+        spec = 0.12; shin = 10.0;
+    }
+
+    // ---------------------------------------------------------------- éclairage
+    vec3 lit = amb_col.rgb * (0.60 + 0.40 * N.y) * amb_col.a;
+    vec3 specc = vec3(0.0);
+    float lumsum = 0.0;
+    for (int i = 0; i < 48; i++) {
+        vec4 lp = lamp_pos[i];
+        if (lp.w <= 0.0) continue;
+        vec3 L = lp.xyz - wpos;
+        float dh = length(L.xz);
+        if (dh >= lp.w) continue;
+        float att = pow(1.0 - dh / lp.w, 1.4);
+        vec3 Ln = normalize(L);
+        float ndl = max(dot(N, Ln), 0.0);
+        float wrap = 0.30 + 0.70 * ndl;
+        vec3 lc = lamp_col[i].rgb * lamp_col[i].a;
+        lit += lc * att * wrap;
+        lumsum += att * lamp_col[i].a;
+        vec3 H = normalize(Ln + V);
+        specc += lc * pow(max(dot(N, H), 0.0), shin) * att * spec;
+    }
+    float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+    lit = 2.0 * (1.0 - exp(-lit * 0.7));                      // plafonne les zones sur-éclairées
+    vec3 col = albedo * ao * lit + specc * 0.8;
+    col += vec3(0.30, 0.42, 0.40) * fres * (spec * 0.35 + rimk) * (0.25 + min(lumsum, 1.2) * 0.6);   // reflet d'ambiance
+    col += sheen * fres * vec3(0.9, 0.35, 0.45) * (0.2 + min(lumsum, 1.0));                          // éclat velours
+
+    // caustiques : lumière ondulante de l'eau, surtout là où il y a de la lumière
+    float cm = smoothstep(0.1, 0.9, N.y) * 0.8 + (vert ? 0.25 : 0.0);
+    vec2 cp = vert ? vec2(u, h) * 0.6 : wpos.xz * 0.5;
+    col += vec3(0.20, 0.55, 0.62) * caustic(cp, time) * cm * caust_amt * (0.12 + min(lumsum, 1.0) * 0.9);
+
+    col += emis;
+    // brouillard sous-marin (exponentiel au carré)
+    float f = 1.0 - exp(-pow(dist * fog_col.a, 2.0));
+    col = mix(col, fog_col.rgb, clamp(f, 0.0, 1.0));
+    // courbe filmique
+    col = 1.0 - exp(-col * 1.35);
+    fragColor = vec4(col, 1.0);
+}
+"""
+
+ARM_FRAG = """#version 130
+uniform vec4 p3d_ColorScale;
+uniform float vm_light;
+uniform float vm_glow;
+uniform vec3 vm_tint;
+in vec3 wpos;
+in vec4 vcol;
+out vec4 fragColor;
+void main() {
+    vec3 N = normalize(cross(dFdx(wpos), dFdy(wpos)));
+    vec3 V = normalize(vec3(0.0) - wpos);
+    if (dot(N, V) < 0.0) N = -N;
+    vec3 base = vcol.rgb * p3d_ColorScale.rgb;
+    vec3 Ld = normalize(vec3(-0.45, 0.8, -0.45));
+    float d = max(dot(N, Ld), 0.0);
+    float rim = pow(1.0 - max(dot(N, V), 0.0), 2.5);
+    vec3 col = base * (0.55 + 0.95 * d) * (0.55 + vm_light * 0.75) + vm_tint * rim * 0.45 * (0.4 + vm_light);
+    col += base * vm_glow;
+    fragColor = vec4(1.0 - exp(-col * 1.05), 1.0);
+}
+"""
+
+ARM_VERT = """#version 130
+uniform mat4 p3d_ModelViewProjectionMatrix;
+uniform mat4 p3d_ModelViewMatrix;
+in vec4 p3d_Vertex;
+in vec4 p3d_Color;
+out vec3 wpos;
+out vec4 vcol;
+void main() {
+    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+    wpos = (p3d_ModelViewMatrix * p3d_Vertex).xyz;     // espace caméra
+    vcol = p3d_Color;
+}
+"""
+
+PART_VERT = """#version 130
+uniform mat4 p3d_ModelViewProjectionMatrix;
+uniform mat4 p3d_ViewMatrixInverse;
+uniform float time;
+uniform vec4 lamp_pos[48];
+uniform vec4 lamp_col[48];
+in vec4 p3d_Vertex;
+in vec4 p3d_Color;
+in vec2 p3d_MultiTexCoord0;
+out vec2 corner;
+out float vis;
+out float kind;
+void main() {
+    vec3 cam = p3d_ViewMatrixInverse[3].xyz;
+    vec3 right = p3d_ViewMatrixInverse[0].xyz;
+    vec3 up = p3d_ViewMatrixInverse[1].xyz;
+    float B = 26.0;
+    vec3 seed = p3d_Vertex.xyz;
+    float spd = 0.10 + 0.35 * p3d_Color.r;
+    kind = p3d_Color.b;
+    vec3 drift = vec3(sin(time * 0.21 + seed.x * 3.1) * 0.5, spd * time * (kind > 0.5 ? 2.2 : 1.0), cos(time * 0.17 + seed.z * 2.3) * 0.5);
+    vec3 p = seed + drift;
+    vec3 rel = mod(p - cam + B * 0.5, B) - B * 0.5;
+    vec3 center = cam + rel;
+    float size = (kind > 0.5 ? 0.05 : 0.028) + 0.05 * p3d_Color.g * (kind > 0.5 ? 1.0 : 0.6);
+    corner = p3d_MultiTexCoord0 * 2.0 - 1.0;
+    vec3 pos = center + (right * corner.x + up * corner.y) * size;
+    gl_Position = p3d_ModelViewProjectionMatrix * vec4(pos, 1.0);
+    float l = 0.0;
+    for (int i = 0; i < 48; i++) {
+        vec4 lp = lamp_pos[i];
+        if (lp.w <= 0.0) continue;
+        float dh = length(lp.xz - center.xz);
+        if (dh < lp.w) l += pow(1.0 - dh / lp.w, 1.4) * lamp_col[i].a;
+    }
+    float edge = 1.0 - smoothstep(B * 0.28, B * 0.5, length(rel));
+    float tw = 0.65 + 0.35 * sin(time * 1.7 + seed.x * 11.0 + seed.z * 7.0);
+    vis = edge * tw * (0.06 + min(l, 1.3));
+}
+"""
+
+PART_FRAG = """#version 130
+in vec2 corner;
+in float vis;
+in float kind;
+out vec4 fragColor;
+void main() {
+    float d = length(corner);
+    if (d > 1.0) discard;
+    float a = (1.0 - d * d);
+    a *= a;
+    vec3 c = kind > 0.5 ? vec3(0.65, 0.9, 1.0) : vec3(0.75, 0.88, 0.8);
+    float ring = kind > 0.5 ? (0.45 + 0.55 * smoothstep(0.55, 0.9, d)) : 1.0;     // bulles : bord brillant
+    fragColor = vec4(c * a * ring * vis * 0.9, a * vis);
+}
+"""
+
+POST_FRAG = """#version 140
+uniform sampler2D tex;
+uniform float time;
+uniform float hurt;
+uniform float calm;
+in vec2 uv;
+out vec4 out_color;
+
+float hash(vec2 p) { p = fract(p * vec2(443.897, 441.423)); p += dot(p, p.yx + 19.19); return fract((p.x + p.y) * p.x); }
+
+vec3 fxaa(vec2 px) {
+    vec3 rM = texture(tex, uv).rgb;
+    vec3 rNW = texture(tex, uv + vec2(-1.0, -1.0) * px).rgb;
+    vec3 rNE = texture(tex, uv + vec2(1.0, -1.0) * px).rgb;
+    vec3 rSW = texture(tex, uv + vec2(-1.0, 1.0) * px).rgb;
+    vec3 rSE = texture(tex, uv + vec2(1.0, 1.0) * px).rgb;
+    vec3 lw = vec3(0.299, 0.587, 0.114);
+    float lM = dot(rM, lw), lNW = dot(rNW, lw), lNE = dot(rNE, lw), lSW = dot(rSW, lw), lSE = dot(rSE, lw);
+    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+    float red = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
+    float rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + red);
+    dir = clamp(dir * rcp, vec2(-6.0), vec2(6.0)) * px;
+    vec3 A = 0.5 * (texture(tex, uv + dir * (1.0 / 3.0 - 0.5)).rgb + texture(tex, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
+    vec3 Bc = A * 0.5 + 0.25 * (texture(tex, uv + dir * -0.5).rgb + texture(tex, uv + dir * 0.5).rgb);
+    float lB = dot(Bc, lw);
+    return (lB < lMin || lB > lMax) ? A : Bc;
+}
+
+void main() {
+    vec2 px = 1.0 / vec2(textureSize(tex, 0));
+    vec2 c = uv - 0.5;
+    float r2 = dot(c, c);
+    vec3 col = fxaa(px);
+    // aberration chromatique légère sur les bords
+    vec2 off = c * r2 * 0.010;
+    col.r = mix(col.r, texture(tex, uv - off).r, 0.8);
+    col.b = mix(col.b, texture(tex, uv + off).b, 0.8);
+    // bloom : halo des zones lumineuses
+    vec3 bl = vec3(0.0);
+    for (int i = 0; i < 12; i++) {
+        float a = float(i) * 0.5236;
+        for (int k = 1; k <= 2; k++) {
+            vec2 d = vec2(cos(a), sin(a)) * px * (6.0 * float(k));
+            vec3 s = texture(tex, uv + d).rgb;
+            bl += max(s - vec3(0.70), vec3(0.0)) * (k == 1 ? 1.0 : 0.7);
+        }
+    }
+    col += bl / 24.0 * 1.4;
+    col *= 1.12;
+    // étalonnage : ombres sarcelle, hautes lumières ambrées, contraste doux
+    float lum = dot(col, vec3(0.299, 0.587, 0.114));
+    col = pow(max(col, vec3(0.0)), vec3(0.88));
+    col = mix(col, col * vec3(0.86, 1.0, 1.08), 1.0 - smoothstep(0.0, 0.45, lum));
+    col = mix(col, col * vec3(1.10, 1.0, 0.88), smoothstep(0.45, 1.0, lum));
+    col = mix(vec3(dot(col, vec3(0.299, 0.587, 0.114))), col, 1.12 - hurt * 0.5);
+    col = mix(vec3(0.5), col, 1.06);
+    // vignette
+    float vig = smoothstep(0.92, 0.22, length(c * vec2(1.0, 0.85)));
+    col *= mix(0.45, 1.0, vig);
+    col = mix(col, col * vec3(1.35, 0.55, 0.55), hurt * 0.6 * (1.0 - vig * 0.5));
+    // grain de pellicule
+    col += (hash(uv * vec2(1280.0, 720.0) + fract(time) * 91.0) - 0.5) * 0.028;
+    out_color = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+
+
+class Rendu:
+    world = arm = part = post = None
+    pos = col = None
+    glow_tex = None
+    ready = False
+
+    @staticmethod
+    def init():
+        """À appeler une fois, juste après Ursina() et avant tout chargement de niveau."""
+        if Rendu.ready:
+            return
+        Rendu.world = Shader(name='deco_world', language=Shader.GLSL, vertex=WORLD_VERT, fragment=WORLD_FRAG,
+                             default_input={'matid': -1.0, 'floor_a': Vec3(0.1, 0.1, 0.1),
+                                            'floor_b': Vec3(0.5, 0.5, 0.5)})
+        Rendu.arm = Shader(name='deco_arm', language=Shader.GLSL, vertex=ARM_VERT, fragment=ARM_FRAG,
+                           default_input={})
+        Rendu.part = Shader(name='deco_particles', language=Shader.GLSL, vertex=PART_VERT, fragment=PART_FRAG)
+        Rendu.post = Shader(name='deco_post', language=Shader.GLSL, fragment=POST_FRAG,
+                            default_input={'time': 0.0, 'hurt': 0.0, 'calm': 0.0})
+        Rendu.pos = PTA_LVecBase4f.empty_array(N_LAMP)
+        Rendu.col = PTA_LVecBase4f.empty_array(N_LAMP)
+        for i in range(N_LAMP):
+            Rendu.pos.set_element(i, LVecBase4f(0, 0, 0, 0))
+            Rendu.col.set_element(i, LVecBase4f(0, 0, 0, 0))
+        scene.set_shader_input('lamp_pos', Rendu.pos)
+        scene.set_shader_input('lamp_col', Rendu.col)
+        scene.set_shader_input('time', 0.0)
+        scene.set_shader_input('wall_h', 7.0)
+        scene.set_shader_input('vm_light', 0.5)
+        scene.set_shader_input('vm_glow', 0.0)
+        scene.set_shader_input('vm_tint', LVecBase3f(0.4, 0.8, 0.9))
+        scene.set_shader_input('caust_amt', 1.0)
+        scene.set_shader_input('amb_col', LVecBase4f(0.07, 0.11, 0.13, 1.0))
+        scene.set_shader_input('fog_col', LVecBase4f(0.02, 0.06, 0.08, 0.030))
+        Rendu.glow_tex = Rendu._make_glow()
+        Rendu._make_particles()
+        camera.shader = Rendu.post
+        Rendu.ready = True
+
+    @staticmethod
+    def theme(name):
+        t = THEMES[name]
+        r, g, b = t['fog']
+        scene.set_shader_input('fog_col', LVecBase4f(r / 255, g / 255, b / 255, t['density']))
+        r, g, b = t['amb']
+        scene.set_shader_input('amb_col', LVecBase4f(r / 255, g / 255, b / 255, 1.0))
+        scene.set_shader_input('caust_amt', t['caust'])
+        scene.set_shader_input('wall_h', float(WALL_H))
+        window.color = C(*t['fog'])
+
+    @staticmethod
+    def lit(e, mat=None, **inputs):
+        """Applique le shader du monde (éclairé, brumeux, procédural) à une entité."""
+        e.shader = Rendu.world
+        if mat is not None:
+            e.set_shader_input('matid', float(mat))
+        for k, v in inputs.items():
+            e.set_shader_input(k, v)
+
+    @staticmethod
+    def arm_lit(e):
+        e.shader = Rendu.arm
+
+    @staticmethod
+    def upload_lights(static):
+        """static : [(x, y_haut, z, rayon, (r, g, b), intensité)] -> tableau GPU (hors dynamiques)."""
+        n = 0
+        for (x, y, z, rad, rgb, k) in static[:SLOT_VIS]:
+            Rendu.pos.set_element(n, LVecBase4f(x, y, z, rad))          # repère Ursina : y = hauteur
+            Rendu.col.set_element(n, LVecBase4f(rgb[0], rgb[1], rgb[2], k))
+            n += 1
+        for i in range(n, SLOT_VIS):
+            Rendu.pos.set_element(i, LVecBase4f(0, 0, 0, 0))
+        for i in range(SLOT_VIS, N_LAMP):
+            Rendu.pos.set_element(i, LVecBase4f(0, 0, 0, 0))
+
+    @staticmethod
+    def update(t, vm_light=0.5, hurt=0.0, vis_lights=(), guard_lights=()):
+        scene.set_shader_input('time', float(t))
+        scene.set_shader_input('vm_light', float(vm_light))
+        camera.set_shader_input('time', float(t))
+        camera.set_shader_input('hurt', float(hurt))
+        for i in range(6):
+            if i < len(vis_lights):
+                x, y, z, rad, rgb, k = vis_lights[i]
+                Rendu.pos.set_element(SLOT_VIS + i, LVecBase4f(x, y, z, rad))
+                Rendu.col.set_element(SLOT_VIS + i, LVecBase4f(rgb[0], rgb[1], rgb[2], k))
+            else:
+                Rendu.pos.set_element(SLOT_VIS + i, LVecBase4f(0, 0, 0, 0))
+            if i < len(guard_lights) and guard_lights[i][3] > 0:
+                x, y, z, rad, rgb, k = guard_lights[i]
+                Rendu.pos.set_element(SLOT_GUARD + i, LVecBase4f(x, y, z, rad))
+                Rendu.col.set_element(SLOT_GUARD + i, LVecBase4f(rgb[0], rgb[1], rgb[2], k))
+            else:
+                Rendu.pos.set_element(SLOT_GUARD + i, LVecBase4f(0, 0, 0, 0))
+
+    @staticmethod
+    def _make_glow():
+        try:
+            from PIL import Image
+            n = 64
+            img = Image.new('RGBA', (n, n))
+            px = img.load()
+            for j in range(n):
+                for i in range(n):
+                    d = math.hypot((i - n / 2 + 0.5) / (n / 2), (j - n / 2 + 0.5) / (n / 2))
+                    a = max(0.0, 1.0 - d)
+                    a = a ** 2.4
+                    px[i, j] = (255, 255, 255, int(255 * a))
+            return Texture(img)
+        except Exception:
+            return None
+
+    @staticmethod
+    def additive(e):
+        """Mélange additif (lueurs, faisceaux) : pas d'écriture de profondeur."""
+        if ColorBlendAttrib is not None:
+            e.setAttrib(ColorBlendAttrib.make(ColorBlendAttrib.M_add, ColorBlendAttrib.O_incoming_alpha,
+                                              ColorBlendAttrib.O_one))
+        e.setDepthWrite(False)
+        e.setLightOff()
+
+    @staticmethod
+    def glow(parent, x, y, z, size, rgb, alpha=0.55):
+        """Sprite de lueur (billboard additif)."""
+        e = Entity(parent=parent, model='quad', texture=Rendu.glow_tex, position=(x, y, z), scale=size,
+                   color=Color(rgb[0], rgb[1], rgb[2], alpha), billboard=True)
+        e.shader = unlit_shader_fx()
+        Rendu.additive(e)
+        return e
+
+    @staticmethod
+    def _make_particles():
+        """Neige marine + bulles : un seul mesh, animé et rebouclé autour de la caméra par le shader."""
+        rr = random.Random(11)
+        verts, tris, uvs, cols = [], [], [], []
+        n = 360
+        for i in range(n):
+            sx, sy, sz = rr.uniform(0, 26), rr.uniform(0, 26), rr.uniform(0, 26)
+            kind = 1.0 if i % 9 == 0 else 0.0
+            c = (rr.random(), rr.random(), kind, 1.0)
+            for (u, v) in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                verts.append(Vec3(sx, sy, sz))
+                uvs.append(Vec2(u, v))
+                cols.append(Color(*c))
+            b = i * 4
+            tris.append((b, b + 1, b + 2, b + 3))
+        e = Entity(model=Mesh(vertices=verts, triangles=tris, uvs=uvs, colors=cols, mode='triangle', static=True))
+        e.shader = Rendu.part
+        e.double_sided = True
+        Rendu.additive(e)
+        e.node().set_bounds(OmniBoundingVolume())
+        e.node().set_final(True)
+        Rendu.particles = e
+
+
+def unlit_shader_fx():
+    from ursina.shaders import unlit_shader
+    return unlit_shader
+
+
+def MC(col, mid):
+    """Encode l'identifiant de matériau dans les 2 bits de poids faible de V et B."""
+    r, g, b = int(round(col[0] * 255)), int(round(col[1] * 255)), int(round(col[2] * 255))
+    g = (g & ~3) | (mid & 3)
+    b = (b & ~3) | ((mid >> 2) & 3)
+    return Color(r / 255, g / 255, b / 255, 1)
+
+
+LAMP_VIS = []        # lumières visuelles fixes : (x, y, z, rayon, rgb, intensité)
+_FIX = None          # accessoires dorés des luminaires, fusionnés en un seul mesh
+_lamp_rgb = (1.0, 0.78, 0.5)
+glows = []
+
+
+def make_lamp(x, z, rad, y=2.7, fy=0.0, k=2.0):
+    """Lustre suspendu : ossature dorée fusionnée, verre incandescent, lueur additive.
+    La zone éclairée (rad) est EXACTEMENT celle utilisée par la furtivité."""
     LAMPS.append((x, z, rad))
-    s = Entity(parent=_ROOT, model='sphere', position=(x, y, z), scale=0.32, color=AMBER)
-    Entity(parent=_ROOT, model='circle', position=(x, fy + 0.03, z), rotation_x=90, scale=rad * 1.6,
-           color=Color(1, 0.78, 0.4, 0.10), double_sided=True)
-    flick.append(s)
+    LAMP_VIS.append((x, y, z, rad, _lamp_rgb, k))
+    hang = max(0.0, WALL_H - y - 0.3)
+    core = Entity(parent=_ROOT, model='sphere', position=(x, y, z), scale=0.28,
+                  color=Color(1.0, 0.88, 0.58, 1))
+    flick.append(core)
+    for (dx, dy, dz, sx, sy, sz, c) in ((0, 0.20, 0, 0.30, 0.06, 0.30, GOLD), (0, -0.19, 0, 0.14, 0.12, 0.14, GOLD_D),
+                                         (0, 0.30 + hang / 2, 0, 0.03, hang + 0.1, 0.03, GOLD_D),
+                                         (0.16, 0, 0, 0.03, 0.34, 0.03, GOLD), (-0.16, 0, 0, 0.03, 0.34, 0.03, GOLD),
+                                         (0, 0, 0.16, 0.03, 0.34, 0.03, GOLD), (0, 0, -0.16, 0.03, 0.34, 0.03, GOLD)):
+        Entity(parent=_FIX, model='cube', position=(x + dx, y + dy, z + dz), scale=(sx, sy, sz), color=MC(c, 1))
+    g = Rendu.glow(_ROOT, x, y, z, 1.2 + rad * 0.14, _lamp_rgb, 0.30)
+    glows.append(g)
 
 
 # ----------------------------------------------------------------------------
@@ -545,7 +1114,7 @@ def validate(index, show=True):
 
 
 # ----------------------------------------------------------------------------
-# Construction visuelle
+# Construction visuelle (matériaux encodés dans la couleur des sommets, voir MC / MAT)
 # ----------------------------------------------------------------------------
 def near_floor(c, r):
     for dc in (-1, 0, 1):
@@ -560,9 +1129,12 @@ def build_world(theme):
     st = Entity(parent=_ROOT)
     wr, wg, wb = theme['wall']
     tr_, tg_, tb_ = theme['tier']
+    M0, MG, MW_, MM, MV, MS, MCOL, MST, MB = (MAT['wall'], MAT['gold'], MAT['wood'], MAT['marble'],
+                                              MAT['velvet'], MAT['steel'], MAT['column'],
+                                              MAT['stone'], MAT['books'])
 
-    def box(x, y, z, sx, sy, sz, col):
-        Entity(parent=st, model='cube', position=(x, y, z), scale=(sx, sy, sz), color=col)
+    def box(x, y, z, sx, sy, sz, col, mat=0):
+        Entity(parent=st, model='cube', position=(x, y, z), scale=(sx, sy, sz), color=MC(col, mat))
 
     for r in range(MH):
         for c in range(MW):
@@ -570,118 +1142,79 @@ def build_world(theme):
             x, z = c * CS, r * CS
             if ch == '#' and near_floor(c, r):
                 t = rnd.uniform(-5, 5)
-                box(x, WALL_H / 2, z, CS, WALL_H, CS, C(wr + t, wg + t, wb + t))
-                box(x, 0.16, z, CS + 0.1, 0.32, CS + 0.1, GOLD_D)
-                box(x, 2.5, z, CS + 0.06, 0.14, CS + 0.06, GOLD)
+                box(x, WALL_H / 2, z, CS, WALL_H, CS, C(wr + t, wg + t, wb + t), M0)
+                box(x, 0.18, z, CS + 0.14, 0.36, CS + 0.14, C(26, 30, 30), MST)          # plinthe
+                box(x, 0.42, z, CS + 0.08, 0.06, CS + 0.08, GOLD, MG)
+                box(x, 2.5, z, CS + 0.06, 0.12, CS + 0.06, GOLD, MG)
                 if WALL_H > 5:
-                    box(x, 5.4, z, CS + 0.06, 0.14, CS + 0.06, GOLD)
-                box(x, WALL_H - 0.2, z, CS + 0.12, 0.4, CS + 0.12, GOLD_D)
-            elif ch == 'P':
-                box(x, WALL_H / 2, z, 1.3, WALL_H, 1.3, C(wr + 6, wg + 10, wb + 10))
-                box(x, 0.25, z, 1.7, 0.5, 1.7, GOLD)
-                box(x, 2.2, z, 1.45, 0.1, 1.45, GOLD)
-                box(x, WALL_H - 0.3, z, 1.8, 0.6, 1.8, GOLD)
-                make_lamp(x + 0.8, z, 6.0, 2.8)
-            elif ch in FLOORH:
+                    box(x, 5.4, z, CS + 0.06, 0.12, CS + 0.06, GOLD, MG)
+                box(x, WALL_H - 0.18, z, CS + 0.16, 0.36, CS + 0.16, GOLD_D, MG)           # corniche
+                box(x, WALL_H - 0.5, z, CS + 0.10, 0.16, CS + 0.10, C(30, 34, 34), MST)
+            elif ch == 'P':                                                                # colonne Art déco
+                box(x, 0.12, z, 1.9, 0.24, 1.9, C(30, 34, 34), MST)
+                box(x, 0.40, z, 1.6, 0.32, 1.6, GOLD, MG)
+                box(x, WALL_H / 2, z, 1.2, WALL_H, 1.2, C(wr + 14, wg + 18, wb + 18), MCOL)
+                box(x, 2.2, z, 1.4, 0.10, 1.4, GOLD, MG)
+                box(x, WALL_H - 0.9, z, 1.5, 0.14, 1.5, GOLD, MG)
+                box(x, WALL_H - 0.55, z, 1.8, 0.45, 1.8, GOLD_D, MG)
+                box(x, WALL_H - 0.2, z, 2.0, 0.30, 2.0, GOLD, MG)
+                make_lamp(x + 0.9, z, 6.0, 2.8)
+            elif ch in FLOORH:                                                             # marches / gradins
                 h = FLOORH[ch]
                 t = rnd.uniform(-4, 4)
-                box(x, h / 2, z, CS, h, CS, C(tr_ + t, tg_ + t, tb_ + t))
-                box(x, h, z, CS + 0.04, 0.07, CS + 0.04, GOLD_D)
-            elif ch == 'C':
-                box(x, 0.55, z, 1.7, 1.1, 1.7, C(78, 58, 40))
-                box(x, 1.1, z, 1.8, 0.08, 1.8, GOLD_D)
-            elif ch == 'H':
-                box(x, 0.55, z, 1.7, 1.1, 1.7, C(78, 58, 40))
-                box(x, 1.65, z, 1.55, 1.1, 1.55, C(96, 70, 46))
-                box(x, 1.1, z, 1.78, 0.08, 1.78, GOLD_D)
-                box(x, 2.2, z, 1.65, 0.08, 1.65, GOLD_D)
-            elif ch == 'Y':
-                box(x, 1.5, z, 1.7, 3.0, 1.7, C(64, 42, 30))
-                for yy in (0.9, 1.9):
-                    box(x, yy, z, 1.76, 0.07, 1.76, GOLD_D)
-                box(x, 3.0, z, 1.85, 0.1, 1.85, GOLD)
-            elif ch == 'L':
-                box(x, 1.0, z, 1.2, 2.0, 1.2, C(42, 70, 62))
-                box(x, 1.0, z, 1.26, 0.08, 1.26, GOLD)
-                box(x, 2.0, z, 1.3, 0.1, 1.3, GOLD_D)
-            elif ch == 'A':
-                box(x, 1.1, z, 1.7, 2.2, 1.7, C(110, 24, 52))
-                box(x, 2.2, z, 1.85, 0.14, 1.85, GOLD)
-                box(x, 0.06, z, 1.85, 0.12, 1.85, GOLD_D)
+                box(x, h / 2, z, CS, h, CS, C(tr_ + t, tg_ + t, tb_ + t), MM)
+                box(x, h, z, CS + 0.04, 0.07, CS + 0.04, GOLD_D, MG)
+            elif ch == 'C':                                                                # caisse
+                box(x, 0.55, z, 1.7, 1.1, 1.7, C(84, 60, 40), MW_)
+                for ox in (-0.8, 0.8):
+                    for oz in (-0.8, 0.8):
+                        box(x + ox, 0.55, z + oz, 0.1, 1.12, 0.1, C(90, 96, 100), MS)
+                box(x, 1.1, z, 1.8, 0.07, 1.8, GOLD_D, MG)
+            elif ch == 'H':                                                                # pile de caisses
+                box(x, 0.55, z, 1.7, 1.1, 1.7, C(84, 60, 40), MW_)
+                box(x + 0.05, 1.65, z - 0.05, 1.55, 1.1, 1.55, C(100, 72, 46), MW_)
+                for oy in (0.55, 1.65):
+                    for ox in (-0.78, 0.78):
+                        for oz in (-0.78, 0.78):
+                            box(x + ox, oy, z + oz, 0.1, 1.12, 0.1, C(90, 96, 100), MS)
+                box(x, 1.1, z, 1.78, 0.07, 1.78, GOLD_D, MG)
+                box(x, 2.2, z, 1.65, 0.07, 1.65, GOLD_D, MG)
+            elif ch == 'Y':                                                                # bibliothèque haute
+                box(x, 1.5, z, 1.7, 3.0, 1.7, C(70, 46, 32), MB)
+                box(x, 3.0, z, 1.86, 0.12, 1.86, GOLD, MG)
+                box(x, 0.08, z, 1.8, 0.16, 1.8, GOLD_D, MG)
+            elif ch == 'L':                                                                # casier d'acier
+                box(x, 1.0, z, 1.2, 2.0, 1.2, C(44, 74, 66), MS)
+                box(x, 1.0, z, 1.26, 0.07, 1.26, GOLD, MG)
+                box(x, 2.0, z, 1.3, 0.10, 1.3, GOLD_D, MG)
+            elif ch == 'A':                                                                # alcôve à rideau
+                box(x, 1.1, z, 1.7, 2.2, 1.7, C(118, 26, 56), MV)
+                box(x, 2.2, z, 1.85, 0.14, 1.85, GOLD, MG)
+                box(x, 0.06, z, 1.85, 0.12, 1.85, GOLD_D, MG)
     cx, cz = (MW - 1) * CS / 2, (MH - 1) * CS / 2
-    for c in range(0, MW, 3):                       # poutres Art déco du plafond
-        box(c * CS, WALL_H - 0.1, cz, 0.35, 0.2, MH * CS, GOLD_D)
+    for c in range(0, MW, 3):                                                              # poutres Art déco
+        box(c * CS, WALL_H - 0.12, cz, 0.34, 0.24, MH * CS, GOLD_D, MG)
+    for r in range(0, MH, 4):
+        box(cx, WALL_H - 0.10, r * CS, MW * CS, 0.20, 0.30, GOLD_D, MG)
     st.combine()
+    Rendu.lit(st)
 
-    tex = None                                      # sol damier + liserés dorés
-    try:
-        from PIL import Image, ImageDraw
-        img = Image.new('RGB', (32, 32))
-        d = ImageDraw.Draw(img)
-        a, b = theme['floor']
-        for i in range(2):
-            for j in range(2):
-                d.rectangle([i * 16, j * 16, i * 16 + 15, j * 16 + 15], fill=a if (i + j) % 2 == 0 else b)
-        d.rectangle([0, 0, 31, 31], outline=(190, 150, 70))
-        tex = Texture(img)
-        try:
-            tex.filtering = None
-        except Exception:
-            pass
-    except Exception:
-        tex = None
-    Entity(parent=_ROOT, model='plane', position=(cx, 0, cz), scale=(MW * CS, 1, MH * CS),
-           texture=tex, texture_scale=(MW, MH), color=color.white if tex else C(40, 50, 50))
-    Entity(parent=_ROOT, model='plane', position=(cx, WALL_H, cz), scale=(MW * CS, 1, MH * CS),
-           rotation_x=180, color=TEAL_D, double_sided=True)
+    a, b = theme['floor']
+    floor = Entity(parent=_ROOT, model='plane', position=(cx, 0, cz), scale=(MW * CS, 1, MH * CS), color=color.white)
+    Rendu.lit(floor, MAT['floor'], floor_a=Vec3(a[0] / 255, a[1] / 255, a[2] / 255),
+              floor_b=Vec3(b[0] / 255, b[1] / 255, b[2] / 255))
+    ceil = Entity(parent=_ROOT, model='plane', position=(cx, WALL_H, cz), scale=(MW * CS, 1, MH * CS),
+                  rotation_x=180, color=C(70, 110, 120), double_sided=True)
+    Rendu.lit(ceil, MAT['ceil'])
 
 
-def build_shadows():
-    """Les cases sans aucune lumière sont des OMBRES NOIRES : on les matérialise
-    (sol sombre + volume translucide) et la visibilité du joueur y tombe à 0."""
-    cells = set()
+def shadow_cell_count():
+    n = 0
     for r in range(MH):
         for c in range(MW):
             if PASS[r][c] and static_light(c * CS, r * CS) <= 0.0:
-                cells.add((c, r))
-    used, rects = set(), []
-    for r in range(MH):
-        for c in range(MW):
-            if (c, r) not in cells or (c, r) in used:
-                continue
-            h = FH[r][c]
-            c1 = c
-            while (c1 + 1, r) in cells and (c1 + 1, r) not in used and FH[r][c1 + 1] == h:
-                c1 += 1
-            r1, ok = r, True
-            while ok:
-                nr = r1 + 1
-                for cc in range(c, c1 + 1):
-                    if (cc, nr) not in cells or (cc, nr) in used or FH[nr][cc] != h:
-                        ok = False
-                        break
-                if ok:
-                    r1 = nr
-            for rr in range(r, r1 + 1):
-                for cc in range(c, c1 + 1):
-                    used.add((cc, rr))
-            rects.append((c, r, c1, r1, h))
-    floor = Entity(parent=_ROOT)
-    vol = Entity(parent=_ROOT)
-    for (c0, r0, c1, r1, h) in rects:
-        w, d = (c1 - c0 + 1) * CS, (r1 - r0 + 1) * CS
-        cx, cz = (c0 + c1) / 2 * CS, (r0 + r1) / 2 * CS
-        Entity(parent=floor, model='cube', position=(cx, h + 0.04, cz), scale=(w, 0.02, d),
-               color=Color(0, 0, 0, 0.55))
-        Entity(parent=vol, model='cube', position=(cx, h + 1.5, cz), scale=(w, 3.0, d),
-               color=Color(0.0, 0.01, 0.03, 0.22))
-    for e in (floor, vol):
-        e.combine()
-        e.double_sided = True
-        if TransparencyAttrib is not None:
-            e.setTransparency(TransparencyAttrib.M_alpha)
-        e.setDepthWrite(False)
-    return len(cells)
+                n += 1
+    return n
 
 
 class Marin:
@@ -693,6 +1226,7 @@ class Marin:
     baron_pos = None
     exit_pos = None
     exit_fx = None
+    exit_parts = []
     exit_active = False
     door = None
     door_cell = None
@@ -706,27 +1240,33 @@ class Marin:
 
     @staticmethod
     def load(index):
-        global _ROOT
+        global _ROOT, _FIX, _lamp_rgb
         if Marin.root is not None:
             destroy(Marin.root)
         LAMPS.clear()
         DYN.clear()
+        LAMP_VIS.clear()
         flick.clear()
+        glows.clear()
         lv = LEVELS[index]
         info = parse(lv)
         Marin.level, Marin.info = lv, info
         Marin.start = info['start']
         Marin.guard_specs = lv['guards']
         Marin.mem_total = len(info['mems'])
+        theme = THEMES[lv['theme']]
+        _lamp_rgb = theme['lamp']
         Marin.root = _ROOT = Entity()
-        build_world(THEMES[lv['theme']])
+        _FIX = Entity(parent=_ROOT)
+        Rendu.theme(lv['theme'])
+        build_world(theme)
         Marin.hides = [(c * CS, r * CS) for (c, r) in info['hides']]
         for lamp in lv['lamps']:
             c, r, rad = lamp[0], lamp[1], lamp[2]
             y = lamp[3] if len(lamp) > 3 else 2.4
             make_lamp(c * CS, r * CS, rad * LAMP_SCALE, y, fy=max(0.0, FH[r][c]))
 
-        # baie vitrée sur l'océan (bord est)
+        # baie vitrée sur l'océan (bord est) : verre, meneaux dorés, poissons, léviathan
         wrows = [r for r in range(MH) if GRID[r][MW - 1] == 'W']
         Marin.fish = []
         Marin.leviathan = None
@@ -734,69 +1274,127 @@ class Marin:
             wx = (MW - 1) * CS + 1.05
             zc = (wrows[0] + wrows[-1]) / 2 * CS
             ln = (wrows[-1] - wrows[0] + 1) * CS
-            Entity(parent=_ROOT, model='quad', position=(wx, WALL_H / 2, zc), rotation_y=90,
-                   scale=(ln, WALL_H), color=Color(0.1, 0.38, 0.5, 0.28), double_sided=True)
             Entity(parent=_ROOT, model='quad', position=(wx + 14, 3, zc), rotation_y=90,
-                   scale=(40, 14), color=C(2, 22, 34), double_sided=True)
+                   scale=(60, 30), color=C(3, 34, 48), double_sided=True)
+            Entity(parent=_ROOT, model='quad', position=(wx, WALL_H / 2, zc), rotation_y=90,
+                   scale=(ln, WALL_H), color=Color(0.15, 0.5, 0.62, 0.22), double_sided=True)
             for zz in range(int(wrows[0] * CS), int(wrows[-1] * CS) + 2, 4):
-                Entity(parent=_ROOT, model='cube', position=(wx, WALL_H / 2, zz),
-                       scale=(0.25, WALL_H, 0.3), color=GOLD)
-            for i in range(9):
-                f = Entity(parent=_ROOT, model='sphere', scale=(0.28, 0.32, 0.9),
-                           position=(wx + rnd.uniform(1.5, 5), rnd.uniform(0.8, 3.6),
+                m = Entity(parent=_ROOT, model='cube', position=(wx, WALL_H / 2, zz),
+                           scale=(0.3, WALL_H, 0.34), color=MC(GOLD, 1))
+                Rendu.lit(m)
+            for yy in (0.4, WALL_H - 0.3):
+                m = Entity(parent=_ROOT, model='cube', position=(wx, yy, zc), scale=(0.32, 0.36, ln),
+                           color=MC(GOLD_D, 1))
+                Rendu.lit(m)
+            for i in range(14):
+                f = Entity(parent=_ROOT, model='sphere', scale=(0.26, 0.30, 0.85),
+                           position=(wx + rnd.uniform(1.5, 8), rnd.uniform(0.8, WALL_H - 1.0),
                                      zc + rnd.uniform(-ln / 2, ln / 2)),
-                           color=Color(0.55, 0.75, 0.8, 0.9))
+                           color=Color(0.16, 0.34, 0.40, 1.0))
                 f.spd = rnd.uniform(0.6, 1.8) * rnd.choice((-1, 1))
                 f.zmin, f.zmax = zc - ln / 2, zc + ln / 2
                 Marin.fish.append(f)
-            Marin.leviathan = Entity(parent=_ROOT, model='sphere', position=(wx + 12, 2.6, 0),
-                                     scale=(3, 1.6, 10), color=C(3, 12, 20))
+            Marin.leviathan = Entity(parent=_ROOT, model='sphere', position=(wx + 20, 3.4, 0),
+                                     scale=(4, 2.2, 14), color=C(2, 14, 22))
+            # lumière froide de l'océan
+            LAMP_VIS.append((wx - 3.0, 3.4, zc, 16.0, (0.30, 0.62, 0.78), 1.3))
 
-        # porte du Baron
+        # porte du Baron : bois sombre, cadre d'or, soleil Art déco
         Marin.door = None
         Marin.door_cell = info['door']
         if info['door']:
             dc, dr = info['door']
-            Marin.door = Entity(parent=_ROOT, model='cube', position=(dc * CS, WALL_H / 2, dr * CS),
-                                scale=(0.6, WALL_H, CS), color=GOLD_D)
-            Entity(parent=Marin.door, model='sphere', scale=(1.3, 0.2, 0.35), y=0.1, color=AMBER)
+            d = Entity(parent=_ROOT, model='cube', position=(dc * CS, WALL_H / 2, dr * CS),
+                       scale=(0.6, WALL_H, CS), color=C(54, 34, 28))
+            Rendu.lit(d, MAT['wood'])
+            Marin.door = d
+            for (oy, sy) in ((0.3, 0.5), (WALL_H - 0.3, 0.5), (2.2, 0.14), (WALL_H - 1.6, 0.14)):
+                e = Entity(parent=d, model='cube', y=(oy - WALL_H / 2) / WALL_H, scale=(1.12, sy / WALL_H, 1.04),
+                           color=MC(GOLD, 1))
+                Rendu.lit(e)
+            for sx_ in (-0.48, 0.48):
+                e = Entity(parent=d, model='cube', z=sx_, scale=(1.12, 1.0, 0.07), color=MC(GOLD, 1))
+                Rendu.lit(e)
+            sun = Entity(parent=d, model='sphere', y=0.12, scale=(1.4, 0.1, 0.34), color=MC(GOLD, 1))
+            Rendu.lit(sun)
+            for ang in range(-60, 61, 30):
+                ray = Entity(parent=d, model='cube', y=0.12, rotation_x=ang, scale=(1.3, 0.28, 0.05), color=MC(GOLD, 1))
+                Rendu.lit(ray)
 
-        # le Baron
+        # le Baron et son trône
         Marin.baron_pos = None
         if info['baron']:
             bx, bz = info['baron'][0] * CS, info['baron'][1] * CS
             Marin.baron_pos = (bx, bz)
             b = Entity(parent=_ROOT, position=(bx, 0, bz), rotation_y=-90)
-            Entity(parent=b, model='cube', scale=(2.8, 0.25, 2.8), y=0.12, color=GOLD_D)
-            Entity(parent=b, model='cube', scale=(0.9, 1.3, 0.6), y=1.0, color=C(70, 26, 70))
-            Entity(parent=b, model='sphere', scale=0.45, y=1.95, color=C(230, 200, 170))
-            Entity(parent=b, model='cube', scale=(0.5, 0.5, 0.5), y=2.35, color=GOLD)
-            Entity(parent=b, model='cube', scale=(1.8, 3.2, 0.25), position=(0, 1.6, -1.1), color=GOLD)
-            make_lamp(bx, bz, 7, 3.0)
 
-        # sortie (écoutille)
+            def part(model, mat, col, **kw):
+                e = Entity(parent=b, model=model, color=col, **kw)
+                Rendu.lit(e, mat)
+                return e
+            part('cube', MAT['marble'], C(60, 66, 70), scale=(3.4, 0.3, 3.0), y=0.15)
+            part('cube', MAT['marble'], C(70, 76, 80), scale=(2.6, 0.3, 2.3), y=0.45)
+            part('cube', MAT['gold'], C(205, 165, 78), scale=(2.8, 0.06, 2.5), y=0.62)
+            part('cube', MAT['velvet'], C(110, 22, 50), scale=(1.1, 0.5, 1.0), y=0.95)                 # assise
+            part('cube', MAT['gold'], C(205, 165, 78), scale=(2.0, 3.6, 0.22), position=(0, 2.4, -1.05))  # dossier
+            for k in range(-3, 4):
+                part('cube', MAT['gold'], C(180, 140, 62), scale=(0.18, 1.4 + (3 - abs(k)) * 0.3, 0.14),
+                     position=(k * 0.26, 4.0 + (3 - abs(k)) * 0.15, -0.98), rotation_z=k * -8)
+            part('cube', MAT['cloth'], C(60, 20, 62), scale=(0.95, 1.5, 0.62), y=1.55)                 # robe
+            part('cube', MAT['gold'], C(205, 165, 78), scale=(1.0, 0.10, 0.66), y=1.35)
+            part('cube', MAT['velvet'], C(110, 22, 50), scale=(1.15, 0.5, 0.74), y=2.2)                # épaules
+            part('sphere', MAT['cloth'], C(228, 196, 164), scale=0.46, y=2.7)
+            part('cube', MAT['gold'], C(205, 165, 78), scale=(0.52, 0.10, 0.52), y=2.98)
+            for kx in (-0.2, -0.1, 0.0, 0.1, 0.2):                                                     # couronne
+                part('cube', MAT['gold'], C(220, 180, 90), scale=(0.07, 0.30 - abs(kx), 0.07), position=(kx, 3.15, 0))
+            part('cube', MAT['gold'], C(205, 165, 78), scale=(0.07, 2.1, 0.07), position=(0.7, 1.1, 0.4))   # canne
+            part('sphere', MAT['gold'], C(230, 190, 100), scale=0.18, position=(0.7, 2.2, 0.4))
+            make_lamp(bx, bz, 7 * LAMP_SCALE / 1.6, 3.4, k=0.9)
+
+        # sortie : écoutille avec anneau lumineux
         Marin.exit_pos = None
         Marin.exit_fx = None
+        Marin.exit_parts = []
         Marin.exit_active = False
         if info['exit']:
             ec, er = info['exit']
             Marin.exit_pos = (ec * CS, er * CS)
-            Marin.exit_fx = Entity(parent=_ROOT, model='circle', position=(ec * CS, 0.05, er * CS),
-                                   rotation_x=90, scale=2.6, color=Color(0.6, 0.1, 0.1, 0.55),
-                                   double_sided=True)
-            make_lamp(ec * CS, er * CS, 4, 2.6)
+            hatch = Entity(parent=_ROOT, model='circle', position=(ec * CS, 0.04, er * CS), rotation_x=90,
+                           scale=2.7, color=C(40, 48, 54), double_sided=True)
+            Rendu.lit(hatch, MAT['steel'])
+            ring = Entity(parent=_ROOT, model='circle', position=(ec * CS, 0.06, er * CS), rotation_x=90,
+                          scale=2.9, color=Color(0.6, 0.1, 0.1, 0.5), double_sided=True)
+            Rendu.additive(ring)
+            Marin.exit_fx = ring
+            col_ = Entity(parent=_ROOT, model='cube', position=(ec * CS, 1.6, er * CS), scale=(1.1, 3.2, 1.1),
+                          color=Color(0.2, 0.8, 0.8, 0.0), double_sided=True)
+            Rendu.additive(col_)
+            Marin.exit_parts = [col_]
+            make_lamp(ec * CS, er * CS, 4 * LAMP_SCALE / 1.6, 2.6, k=1.3)
 
-        # souvenirs
+        # souvenirs : orbes lumineux
         Marin.mems = []
         for (c, r) in info['mems']:
             e = Entity(parent=_ROOT, model='sphere', position=(c * CS, FH[r][c] + 1.2, r * CS),
-                       scale=0.35, color=GOLD)
-            Entity(parent=e, model='sphere', scale=1.8, color=Color(1, 0.85, 0.4, 0.18))
+                       scale=0.34, color=Color(1.0, 0.9, 0.55, 1))
+            Rendu.glow(e, 0, 0, 0, 5.0, (1.0, 0.78, 0.4), 0.6)
             e.base = FH[r][c]
             Marin.mems.append(e)
 
-        # ombres noires : après TOUTES les lampes (pilier, niveau, Baron, sortie)
-        Marin.shadow_cells = build_shadows()
+        _FIX.combine()
+        Rendu.lit(_FIX)
+        Marin.shadow_cells = shadow_cell_count()
+        Rendu.upload_lights(LAMP_VIS)
+
+    @staticmethod
+    def vis_lights():
+        """Lumières visuelles mobiles : souvenirs restants et sortie active."""
+        out = []
+        for e in Marin.mems:
+            out.append((e.x, e.y, e.z, 5.0, (1.0, 0.78, 0.4), 1.1))
+        if Marin.exit_active and Marin.exit_pos:
+            out.append((Marin.exit_pos[0], 1.6, Marin.exit_pos[1], 6.0, (0.3, 0.9, 0.85), 1.4))
+        return out[:6]
 
     @staticmethod
     def animate(dt, t):
@@ -808,14 +1406,23 @@ class Marin:
                 f.z = f.zmin
             elif f.z < f.zmin:
                 f.z = f.zmax
+            f.y += math.sin(t * 1.3 + f.x) * 0.004
         if Marin.leviathan is not None:
-            Marin.leviathan.z = (t * 0.8) % 40 - 10
+            Marin.leviathan.z = (t * 0.8) % 60 - 20
         for i, s in enumerate(flick):
-            k = 0.32 * (1 + 0.06 * math.sin(t * 7 + i))
+            k = 0.28 * (1 + 0.07 * math.sin(t * 7 + i * 1.7) + 0.03 * math.sin(t * 17 + i))
             s.scale = (k, k, k)
-        if Marin.exit_fx is not None and Marin.exit_active:
-            a = 0.45 + 0.2 * math.sin(t * 4)
-            Marin.exit_fx.color = Color(0.3, 0.9, 0.8, a)
+        for i, g in enumerate(glows):
+            a = 0.28 + 0.05 * math.sin(t * 6 + i * 1.7)
+            g.color = Color(_lamp_rgb[0], _lamp_rgb[1], _lamp_rgb[2], a)
+        if Marin.exit_fx is not None:
+            if Marin.exit_active:
+                a = 0.55 + 0.2 * math.sin(t * 4)
+                Marin.exit_fx.color = Color(0.3, 0.95, 0.85, a)
+                for p_ in Marin.exit_parts:
+                    p_.color = Color(0.15, 0.7, 0.7, 0.16 + 0.05 * math.sin(t * 3))
+            else:
+                Marin.exit_fx.color = Color(0.5, 0.08, 0.08, 0.45)
 
     @staticmethod
     def update_memories(x, z, t, dt):

@@ -19,7 +19,7 @@ if '--check' in sys.argv:                       # outil de level design : pas de
 # 1) L'application Ursina doit exister AVANT de créer la moindre Entity.
 app = Ursina(title='Memoriae Amissio', borderless=False, development_mode=False)
 
-from map.sous_marin import C
+from map.sous_marin import C, Rendu
 from module.personnage import P, Bras
 from pouvoir.blink import Blink
 from src.hud import HUD
@@ -30,11 +30,7 @@ from src.touche import Touche
 window.color = C(4, 16, 20)
 window.exit_button.visible = False
 window.fps_counter.enabled = True
-try:
-    scene.fog_color = C(4, 16, 20)
-    scene.fog_density = (10, 55)
-except Exception:
-    pass
+Rendu.init()                      # shaders : éclairage, brouillard, matériaux, particules, post-traitement
 camera.fov = Opt.fov
 camera.clip_plane_far = 90
 
